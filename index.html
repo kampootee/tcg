@@ -127,7 +127,7 @@
   <div id="searchInputHome" class="hidden flex flex-col sm:flex-row gap-2 items-stretch sm:items-center flex-1 min-w-0">
     <div class="relative flex-1 min-w-0">
       <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-      <input type="text" id="searchInput" aria-label="Search cards" placeholder="Search sets or cards..." class="w-full min-w-0 pl-10 pr-9 py-2 min-h-[40px] rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-poke-yellow/60 focus:ring-1 focus:ring-poke-yellow/60 transition">
+      <input type="text" id="searchInput" aria-label="Search cards" placeholder="Search sets or cards..." class="w-full min-w-0 pl-10 pr-9 py-2 min-h-[40px] rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-poke-yellow/60 focus:ring-1 focus:ring-poke-yellow/60">
       <button id="clearSearchBtn" data-action="clear-search" aria-label="Clear search" class="hidden absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5 rounded-md transition"><i data-lucide="x" class="w-4 h-4"></i></button>
     </div>
     <div id="topFilters" class="hidden inline-flex flex-shrink-0 rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs"></div>
@@ -1043,7 +1043,7 @@ function renderStats() {
 
 const FILTERS = [['all', 'All'], ['need', 'Need'], ['own', 'Owned'], ['dupe', 'Duplicates'], ['secret', 'Secrets']];
 function renderToolbar() {
-  $('topFilters').classList.toggle('hidden', !appData.searchQuery.trim());
+  $('topFilters').classList.toggle('hidden', !appData.searchQuery.trim() || !!appData.activeSetId);
   $('topFilters').innerHTML = FILTERS.map(([k, l]) => `<button data-action="filter" data-filter="${k}" class="px-3 py-1.5 rounded-lg font-medium transition ${appData.filterStatus === k ? 'text-white bg-slate-800' : 'text-slate-400 hover:text-white'}">${l}</button>`).join('');
 }
 
@@ -1053,16 +1053,22 @@ function skipIdenticalRenders(el) {
   el.__dedupe = true;
   Object.defineProperty(el, 'innerHTML', {
     get() { return _innerHTMLDesc.get.call(this); },
-    set(v) { if (v === this.__lastHtml) return; this.__lastHtml = v; _innerHTMLDesc.set.call(this, v); }
+    set(v) {
+    if (v === this.__lastHtml) return;
+    this.__lastHtml = v;
+    const holder = document.getElementById('searchInputHome'), anchor = document.getElementById('searchInputAnchor');
+    if (holder && anchor && this.contains(holder)) { anchor.appendChild(holder); holder.classList.add('hidden'); }
+    _innerHTMLDesc.set.call(this, v);
+  }
   });
 }
 
 function renderMainContent() {
   const container = $('setsContainer'), back = $('navBackToLibraryBtn');
   skipIdenticalRenders(container);
-  const searchWasFocused = document.activeElement && document.activeElement.id === 'searchInput';
-  const search = $('searchInputHome');
-  if (search) { $('searchInputAnchor').appendChild(search); search.classList.add('hidden'); }
+  const searchEl = $('searchInput');
+  const searchWasFocused = document.activeElement === searchEl;
+  const selStart = searchEl ? searchEl.selectionStart : null, selEnd = searchEl ? searchEl.selectionEnd : null, selDir = searchEl ? searchEl.selectionDirection : 'none';
   renderToolbar();
   const empty = !appData.sets.length, loadingFirst = empty && firstLoad;
   $('noSetsFallback').classList.toggle('hidden', !empty || loadingFirst);
@@ -1073,15 +1079,21 @@ function renderMainContent() {
   back.classList.toggle('inline-flex', isSpecialView);
   if (active) renderActiveSetView(container); else renderLibraryShelf(container);
   mountSearchInput(active);
-  if (searchWasFocused) { const input = $('searchInput'); input?.focus(); if (input && typeof input.setSelectionRange === 'function') input.setSelectionRange(input.value.length, input.value.length); }
+  if (searchWasFocused) {
+    const input = $('searchInput');
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+      if (selStart !== null && typeof input.setSelectionRange === 'function') input.setSelectionRange(selStart, selEnd, selDir || 'none');
+    }
+  }
 }
 
 function mountSearchInput(activeSet) {
   const holder = $('searchInputHome');
   const slot = $(activeSet ? 'setSearchSlot' : 'collectionSearchSlot');
   if (!holder) return;
-  if (!slot) { $('searchInputAnchor').appendChild(holder); holder.classList.add('hidden'); return; }
-  slot.appendChild(holder);
+  if (!slot) { if (holder.parentNode !== $('searchInputAnchor')) $('searchInputAnchor').appendChild(holder); holder.classList.add('hidden'); return; }
+  if (holder.parentNode !== slot) slot.appendChild(holder);
   holder.classList.remove('hidden');
   holder.classList.add('flex');
 }

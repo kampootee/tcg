@@ -389,6 +389,7 @@ function findDexEntry(index, text) {
    ========================================================== */
 /* PRICING START */
 const PRICING = {
+  enabled: false,   // master switch: true turns the value tile, #value page and price requests on
   tcgcsv: 'https://tcgcsv.com/tcgplayer/3',   // TCGplayer price-guide mirror. OFF: browsers are blocked from reading it (CORS)
   useTcgcsv: false,
   api: 'https://api.pokemontcg.io/v2/cards',
@@ -946,7 +947,7 @@ function refreshWorthUI() {
   icons();
 }
 // The total is stored in USD and converted when shown, so a new rate updates it instantly.
-setTimeout(() => refreshFx(false).then(() => { try { if (appData.sets && appData.sets.length) refreshWorthUI(); } catch (e) {} }), 1500);
+if (PRICING.enabled) setTimeout(() => refreshFx(false).then(() => { try { if (appData.sets && appData.sets.length) refreshWorthUI(); } catch (e) {} }), 1500);
 function ensureWorth() { if (appData.sets.length && worth.state !== 'loading' && worth.state !== 'error' && !worth.at) calcWorth(); }
 
 const ptcgCode = id => String(id).replace(/^([a-z]+)0*(\d+)\.5$/i, '$1$2pt5').replace(/^([a-z]+)0+(\d)/i, '$1$2');
@@ -1616,7 +1617,7 @@ function renderStats() {
           <span class="text-[11px] text-amber-300">cards sought</span>
         </div>
       </div>
-    </div>` + (appData.activeSetId || appData.libraryFilter === 'value' ? '' : worthTile());
+    </div>` + (!PRICING.enabled || appData.activeSetId || appData.libraryFilter === 'value' ? '' : worthTile());
 }
 
 const FILTERS = [['all', 'All'], ['need', 'Need'], ['own', 'Owned'], ['dupe', 'Duplicates'], ['secret', 'Secrets']];
@@ -2563,7 +2564,7 @@ function checkUrlHash() {
   }
 
   const cleanHash = rawHash.toLowerCase();
-  if (cleanHash === 'value' || cleanHash === 'worth') {
+  if (PRICING.enabled && (cleanHash === 'value' || cleanHash === 'worth')) {
     appData.activeSetId = null;
     appData.libraryPage = 'sets';
     appData.libraryFilter = 'value';

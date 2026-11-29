@@ -380,6 +380,575 @@ function findDexEntry(index, text) {
   return null;
 }
 
+/* ==========================================================
+   COLLECTION WORTH (placeholder / test implementation)
+   On-demand only: nothing is fetched until the tile is clicked.
+   Source: pokemontcg.io -> TCGplayer market price (USD, raw/ungraded).
+   One request per set (paged), cached locally for PRICING.ttlMs.
+   Swap fetchSetPrices() to change provider; the rest is agnostic.
+   ========================================================== */
+/* PRICING START */
+const PRICING = {
+  tcgcsv: 'https://tcgcsv.com/tcgplayer/3',   // TCGplayer price-guide mirror. OFF: browsers are blocked from reading it (CORS)
+  useTcgcsv: false,
+  api: 'https://api.pokemontcg.io/v2/cards',
+  apiKey: '',                 // optional free key from dev.pokemontcg.io (raises rate limits)
+  currency: 'GBP',            // display currency (any ECB currency code, or 'USD' for no conversion)
+  fx: 0.75,                   // fallback USD->currency rate, only used until a live rate has been fetched
+  fxKey: 'poke_vault_fx_v1',
+  fxTtlMs: 6 * 60 * 60 * 1000,
+  fxStatus: 'fallback',       // 'live' | 'cached' | 'fallback'
+  fxDate: null,
+  ttlMs: 12 * 60 * 60 * 1000, // cache lifetime per set
+  cacheKey: 'poke_vault_prices_v1',
+  resultKey: 'poke_vault_worth_v1',
+  timeoutMs: 25000
+};
+const priceRun = { tcgcsvDown: !PRICING.useTcgcsv };
+const worth = { state: 'idle', done: 0, total: 0, usd: 0, copies: 0, unique: 0, unpriced: 0, skipped: 0, failed: 0, at: null, error: null };
+try { const last = JSON.parse(store.get(PRICING.resultKey) || 'null'); if (last && typeof last.usd === 'number') Object.assign(worth, last, { state: 'done' }); } catch (e) {}
+
+const fmtMoney = usd => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: PRICING.currency, maximumFractionDigits: usd >= 1000 ? 0 : 2 }).format(usd * PRICING.fx); } catch (e) { return `${(usd * PRICING.fx).toFixed(2)} ${PRICING.currency}`; } };
+
+// ---- Live USD -> display currency rate (ECB reference rates via frankfurter.dev, no key) ----
+(function loadSavedFx() {
+  try {
+    const f = JSON.parse(store.get(PRICING.fxKey) || 'null');
+    if (f && f.cur === PRICING.currency && f.rate > 0) { PRICING.fx = f.rate; PRICING.fxDate = f.date; PRICING.fxStatus = 'cached'; }
+  } catch (e) {}
+  if (PRICING.currency === 'USD') { PRICING.fx = 1; PRICING.fxStatus = 'live'; }
+})();
+async function refreshFx(force) {
+  if (PRICING.currency === 'USD') return false;
+  let saved = null; try { saved = JSON.parse(store.get(PRICING.fxKey) || 'null'); } catch (e) {}
+  if (!force && saved && saved.cur === PRICING.currency && Date.now() - saved.t < PRICING.fxTtlMs) { PRICING.fx = saved.rate; PRICING.fxDate = saved.date; PRICING.fxStatus = 'live'; return false; }
+  try {
+    const d = await fetchPriceJson(`https://api.frankfurter.dev/v1/latest?from=USD&to=${encodeURIComponent(PRICING.currency)}`, 8000);
+    const r = d && d.rates && d.rates[PRICING.currency];
+    if (!(r > 0)) throw new Error('no rate in response');
+    PRICING.fx = r; PRICING.fxDate = d.date || null; PRICING.fxStatus = 'live';
+    store.set(PRICING.fxKey, JSON.stringify({ cur: PRICING.currency, rate: r, date: PRICING.fxDate, t: Date.now() }));
+    return true;
+  } catch (e) {
+    PRICING.fxStatus = saved && saved.cur === PRICING.currency ? 'cached' : 'fallback';
+    return false;
+  }
+}
+function fxNote() {
+  if (PRICING.currency === 'USD') return 'Prices shown in USD.';
+  const sym = (() => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: PRICING.currency }).format(0).replace(/[\d.,\s]/g, ''); } catch (e) { return PRICING.currency; } })();
+  const d = PRICING.fxDate ? new Date(PRICING.fxDate + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
+  if (PRICING.fxStatus === 'live') return `Converted from USD at ${sym}${PRICING.fx.toFixed(4)} per $1 (ECB rate${d ? ', ' + d : ''}).`;
+  if (PRICING.fxStatus === 'cached') return `Converted from USD at ${sym}${PRICING.fx.toFixed(4)} per $1 (last saved rate${d ? ' from ' + d : ''}; live rate unavailable).`;
+  return `Live exchange rate unavailable, so a fixed estimate of ${sym}${PRICING.fx} per $1 is being used.`;
+}
+
+// pokemontcg.io card -> [basePrice, reverseHoloPrice] (USD, null when unknown)
+function pickVariantPrices(tcg) {
+  const pr = tcg && tcg.prices;
+  if (!pr) return null;
+  const val = o => !o ? null : Number.isFinite(o.market) ? o.market : Number.isFinite(o.mid) ? o.mid : null;
+  const rev = val(pr.reverseHolofoil);
+  let base = null;
+  for (const k of Object.keys(pr)) {
+    if (k === 'reverseHolofoil') continue;
+    const v = val(pr[k]);
+    if (v != null && (base == null || v < base)) base = v;   // cheapest non-reverse variant = conservative
+  }
+  return base == null && rev == null ? null : [base, rev];
+}
+
+async function fetchPriceJson(url, ms) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms || PRICING.timeoutMs);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: PRICING.apiKey && url.startsWith(PRICING.api.replace(/\/cards$/, '')) ? { 'X-Api-Key': PRICING.apiKey } : {} });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+async function fetchSetPrices(ptcgId) {
+  const map = {}, size = 250;
+  for (let page = 1; page <= 6; page++) {
+    const q = encodeURIComponent(`set.id:${ptcgId}`);
+    const d = await fetchPriceJson(`${PRICING.api}?q=${q}&select=number,tcgplayer&pageSize=${size}&page=${page}`);
+    const rows = (d && d.data) || [];
+    rows.forEach(c => { const pr = pickVariantPrices(c.tcgplayer); if (pr) map[cardKey(c.number)] = pr; else if (!(cardKey(c.number) in map)) map[cardKey(c.number)] = null; });
+    if (rows.length < size) break;
+  }
+  return map;
+}
+
+function priceCache() { try { return JSON.parse(store.get(PRICING.cacheKey) || '{}'); } catch (e) { return {}; } }
+
+// TCGdex card pricing -> [basePrice, reverseHoloPrice] (USD only)
+function pickTcgdexPrices(pricing) {
+  const tp = pricing && pricing.tcgplayer;
+  if (!tp || (tp.unit && tp.unit !== 'USD')) return null;
+  const val = o => o && typeof o === 'object' ? (Number.isFinite(o.marketPrice) ? o.marketPrice : Number.isFinite(o.midPrice) ? o.midPrice : null) : null;
+  let rev = null, base = null;
+  for (const k of Object.keys(tp)) {
+    if (k === 'updated' || k === 'unit') continue;
+    const v = val(tp[k]);
+    if (v == null) continue;
+    if (/reverse/i.test(k)) rev = rev == null ? v : Math.min(rev, v);
+    else base = base == null ? v : Math.min(base, v);
+  }
+  return base == null && rev == null ? null : [base, rev];
+}
+
+// Fallback source: TCGdex has prices on each card, so only the cards you own are fetched.
+async function fetchTcgdexPrices(set, keys) {
+  const list = await fetchPriceJson(`${TCGDEX}/en/sets/${encodeURIComponent(set.dexId)}`);
+  const idByKey = {};
+  ((list && list.cards) || []).forEach(c => { idByKey[cardKey(c.localId)] = c.id; });
+  const map = {}, queue = [...new Set(keys)];
+  let hardErrors = 0, lastErr = '';
+  const worker = async () => {
+    while (queue.length) {
+      const k = queue.shift(), id = idByKey[k];
+      if (!id) { map[k] = false; continue; }                    // number not in TCGdex's listing for this set
+      try { const card = await fetchPriceJson(`${TCGDEX}/en/cards/${encodeURIComponent(id)}`); map[k] = pickTcgdexPrices(card && card.pricing); }
+      catch (e) { if (!/HTTP 404/.test(e.message)) { hardErrors++; lastErr = e.name === 'AbortError' ? 'request timed out' : e.message; } else map[k] = null; }
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  if (hardErrors && !Object.values(map).some(v => Array.isArray(v))) throw new Error(lastErr);
+  return map;
+}
+
+// ---- Source 1: tcgcsv.com = TCGplayer price-guide data (same prices you see on tcgplayer.com) ----
+const priceNrm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const priceStripZ = x => priceNrm(x).replace(/^([a-z]+)0+(\d)/, '$1$2');
+
+async function tcgcsvGroups(cache) {
+  const h = cache['tcgcsv:groups'];
+  if (h && Date.now() - h.t < 24 * 3600 * 1000) return h.v;
+  const d = await fetchPriceJson(`${PRICING.tcgcsv}/groups`);
+  const v = ((d && d.results) || []).map(g => ({ id: g.groupId, name: g.name, abbr: g.abbreviation || '' }));
+  if (!v.length) throw new Error('group list was empty');
+  cache['tcgcsv:groups'] = { t: Date.now(), v };
+  store.set(PRICING.cacheKey, JSON.stringify(cache));
+  return v;
+}
+
+// TCGplayer names groups like "ME03: Perfect Order": match on that code first, then on the set name.
+function findTcgcsvGroup(groups, set) {
+  const codes = [set.dexId, set.code, set.tab].filter(Boolean).map(priceStripZ);
+  const prefix = g => priceStripZ(String(g.name).split(':')[0]);
+  let hit = groups.find(g => g.name.includes(':') && codes.includes(prefix(g)));
+  if (hit) return hit;
+  const tail = g => priceNrm(g.name.includes(':') ? g.name.split(':').slice(1).join(':') : g.name);
+  const names = [set.name, String(set.name || '').split(/\s+-\s+|\s*[\u2014\u2013]\s*|:/).pop()].map(priceNrm).filter(n => n.length >= 5);
+  hit = groups.find(g => names.includes(tail(g)));
+  return hit || null;
+}
+
+async function fetchTcgcsvPrices(group) {
+  const [prods, prices] = await Promise.all([fetchPriceJson(`${PRICING.tcgcsv}/${group.id}/products`), fetchPriceJson(`${PRICING.tcgcsv}/${group.id}/prices`)]);
+  const keyById = {};
+  ((prods && prods.results) || []).forEach(p => {
+    const n = (p.extendedData || []).find(e => e.name === 'Number');
+    if (n && n.value) keyById[p.productId] = cardKey(n.value);      // sealed product has no Number, so it's ignored
+  });
+  const acc = {};
+  Object.values(keyById).forEach(k => { acc[k] = acc[k] || [null, null]; });
+  ((prices && prices.results) || []).forEach(r => {
+    const k = keyById[r.productId]; if (!k) return;
+    const v = Number.isFinite(r.marketPrice) ? r.marketPrice : Number.isFinite(r.midPrice) ? r.midPrice : null;
+    if (v == null) return;
+    const i = /reverse/i.test(r.subTypeName || '') ? 1 : 0;
+    acc[k][i] = acc[k][i] == null ? v : Math.min(acc[k][i], v);   // pattern/variant printings share a number: keep the cheapest
+  });
+  Object.keys(acc).forEach(k => { if (acc[k][0] == null && acc[k][1] == null) acc[k] = null; });
+  return acc;
+}
+
+async function getSetPrices(set, cache) {
+  const keys = (set.cards || []).filter(c => c.status !== 'need').map(c => cardKey(c.number));
+  const fresh = e => e && Date.now() - e.t < PRICING.ttlMs;
+  const dexKey = set.dexId ? `dex:${set.dexId}` : null, errs = [];
+  const save = (k, map, src) => { cache[k] = { t: Date.now(), v: map, src }; store.set(PRICING.cacheKey, JSON.stringify(cache)); };
+  const why = e => e && e.name === 'AbortError' ? 'request timed out' : (e && e.message) || 'unknown error';
+  // Source gave a set but no price for some owned cards (common for brand-new sets): ask TCGdex for just those.
+  const finish = async (map, src, ck) => {
+    const missing = keys.filter(k => !Array.isArray(map[k]));
+    if (!missing.length || src === 'TCGdex' || !dexKey) return { map, stale: false, src, ck };
+    try {
+      const extra = await fetchTcgdexPrices(set, missing), merged = { ...map };
+      missing.forEach(k => { merged[k] = Array.isArray(extra[k]) ? extra[k] : (k in merged ? merged[k] : extra[k]); });
+      const mk = `mix:${set.id}`, label = `${src} + TCGdex`;
+      save(mk, merged, label);
+      return { map: merged, stale: false, src: label, ck: mk };
+    } catch (e) { return { map, stale: false, src, ck }; }
+  };
+  const mix = cache[`mix:${set.id}`];
+  if (fresh(mix) && keys.every(k => k in mix.v)) return { map: mix.v, stale: false, src: mix.src || 'mixed', ck: `mix:${set.id}` };
+
+  if (!priceRun.tcgcsvDown) {
+    try {
+      const groups = await tcgcsvGroups(cache), g = findTcgcsvGroup(groups, set);
+      if (!g) throw new Error('no matching TCGplayer group');
+      const ck = `tcgcsv:${g.id}`;
+      if (fresh(cache[ck])) return finish(cache[ck].v, 'TCGplayer', ck);
+      const map = await fetchTcgcsvPrices(g);
+      if (!Object.keys(map).length) throw new Error('group had no numbered cards');
+      save(ck, map); return finish(map, 'TCGplayer', ck);
+    } catch (e) {
+      errs.push(`tcgcsv: ${why(e)}`);
+      if (/Failed to fetch|NetworkError|Load failed|HTTP 5|timed out|group list/i.test(why(e))) priceRun.tcgcsvDown = true;   // don't retry for every set
+    }
+  }
+  if (set.ptcg && fresh(cache[set.ptcg])) return finish(cache[set.ptcg].v, 'pokemontcg.io', set.ptcg);
+  if (dexKey && fresh(cache[dexKey]) && keys.every(k => k in cache[dexKey].v)) return { map: cache[dexKey].v, stale: false, src: 'TCGdex', ck: dexKey };
+  if (set.ptcg) {
+    try {
+      const map = await fetchSetPrices(set.ptcg);
+      if (!Object.keys(map).length) throw new Error('set not found');
+      save(set.ptcg, map); return finish(map, 'pokemontcg.io', set.ptcg);
+    } catch (e) { errs.push(`pokemontcg.io: ${why(e)}`); }
+  }
+  if (dexKey) {
+    const h = cache[dexKey];
+    try {
+      const fetched = await fetchTcgdexPrices(set, keys);
+      const map = { ...(h ? h.v : {}), ...fetched };
+      if (!Object.keys(map).length) throw new Error('no cards returned');
+      save(dexKey, map, 'TCGdex'); return { map, stale: false, src: 'TCGdex', ck: dexKey };
+    } catch (e) { errs.push(`TCGdex: ${why(e)}`); }
+  }
+  const oldKey = [set.ptcg, dexKey].find(k => k && cache[k]);
+  const tg = cache['tcgcsv:groups'] && findTcgcsvGroup(cache['tcgcsv:groups'].v, set), tk = tg && cache[`tcgcsv:${tg.id}`] ? `tcgcsv:${tg.id}` : null;
+  const stale = tk || oldKey;
+  if (stale) return { map: cache[stale].v, stale: true, src: stale === tk ? 'TCGplayer' : (stale === dexKey ? 'TCGdex' : 'pokemontcg.io'), ck: stale };
+  throw new Error(errs.join('; ') || 'no price source for this set');
+}
+
+// owned unique cards x (1 + duplicates), priced from `map` (null map = set can't be priced)
+function valueSet(set, map, withRows) {
+  const out = { usd: 0, copies: 0, unique: 0, unpriced: 0 };
+  if (withRows) out.rows = [];
+  (set.cards || []).forEach(c => {
+    if (c.status === 'need') return;
+    const copies = 1 + (Number(c.duplicates) || 0);
+    const key = cardKey(c.number), pr = map && map[key];
+    const price = pr ? (c.isRev && pr[1] != null ? pr[1] : (pr[0] != null ? pr[0] : pr[1])) : null;
+    if (price == null) {
+      out.unpriced++;
+      if (withRows) out.rows.push({ c, copies, price: null, reason: !map ? 'Set not priced' : (key in map && map[key] !== false ? 'No TCGplayer price listed' : 'Card number not found in price data') });
+      return;
+    }
+    out.usd += price * copies; out.copies += copies; out.unique++;
+    if (withRows) out.rows.push({ c, copies, price, rev: !!(c.isRev && pr[1] != null) });
+  });
+  return out;
+}
+
+const worthUi = { filter: 'all' };
+
+const worthDebug = { lines: [], running: false, terms: 'ME4, Chaos Rising, Mega Evolution - Chaos Rising, me04' };
+function debugPanel() {
+  const d = worthDebug;
+  return `<details class="rounded-xl bg-slate-900/80 border border-slate-800" ${d.lines.length || d.running ? 'open' : ''}>
+    <summary class="px-3 py-2.5 cursor-pointer text-xs font-semibold text-slate-300 hover:text-white select-none">Debug: price lookup diagnostics</summary>
+    <div class="p-3 pt-1 space-y-2">
+      <label for="worthDebugTerms" class="text-[11px] text-slate-400 block">Search terms (comma separated). Add a card number such as 018 to test that card\u2019s price. Checks how your site, TCGdex and pokemontcg.io each know these sets.</label>
+      <div class="flex gap-2">
+        <input id="worthDebugTerms" value="${esc(d.terms)}" class="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-poke-yellow/60">
+        <button data-action="debug-run" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition" ${d.running ? 'disabled' : ''}>${d.running ? 'Running\u2026' : 'Run'}</button>
+        <button data-action="debug-copy" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition">Copy</button>
+      </div>
+      <pre class="text-[11px] leading-relaxed text-slate-300 bg-slate-950 border border-slate-800 rounded-lg p-3 whitespace-pre-wrap break-words max-h-[60vh] overflow-auto">${esc(d.lines.join('\n')) || 'Press Run.'}</pre>
+    </div>
+  </details>`;
+}
+
+// Rebuilds the per-set / per-card breakdown from current collection + cached prices (no network).
+function worthDetail() {
+  const cache = priceCache(), status = worth.status || {};
+  return appData.sets.filter(s => isVisible(s) && (s.cards || []).length).map(s => {
+    const st = status[s.id] || {}, dk = s.dexId ? 'dex:' + s.dexId : null;
+    const tg = cache['tcgcsv:groups'] && findTcgcsvGroup(cache['tcgcsv:groups'].v, s), tk = tg ? `tcgcsv:${tg.id}` : null;
+    const hit = s.isJapanese ? null : [st.ck, tk, s.ptcg, dk].map(k => k && cache[k]).find(Boolean) || null, map = hit ? hit.v : null;
+    let state, note = '';
+    if (map) { state = st.k === 'stale' ? 'stale' : 'ok'; if (state === 'stale') note = 'Price service didn\u2019t respond, so older cached prices were used.'; }
+    else if (s.isJapanese) { state = 'skipped'; note = 'Japanese sets aren\u2019t covered by the price service yet, so none of these cards are priced.'; }
+    else if (!s.ptcg && !s.dexId) { state = 'skipped'; note = 'This set couldn\u2019t be matched to the price service, so none of these cards are priced.'; }
+    else { state = 'failed'; note = `No price source returned data for this set (${st.err || 'no reason recorded'}). Recalculating retries only the failed sets.`; }
+    const v = valueSet(s, map, true);
+    const transient = /timed out|failed to fetch|networkerror|load failed|http 5\d\d|http 429/i.test(st.err || '');   // temporary outage, worth retrying
+    const nodata = state === 'skipped' || (state === 'failed' && !transient) || (v.unique === 0 && v.unpriced > 0 && (state === 'ok' || state === 'stale'));
+    if (nodata) note = state === 'failed' ? 'No price source has data for this set.' : (note || 'None of these cards have a price listed.');
+    return { set: s, state, note, src: st.src, nodata, ...v };
+  }).filter(d => d.rows.length).sort((a, b) => b.usd - a.usd || a.set.name.localeCompare(b.set.name));
+}
+
+function renderValueView(container) {
+  const w = worth, btn = 'px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition';
+  const shell = inner => `<div class="space-y-3">${inner}${debugPanel()}</div>`;
+  if (w.state === 'loading') { container.innerHTML = shell(`<div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-8 text-center" role="status"><i data-lucide="loader" class="w-6 h-6 text-sky-300 animate-spin mx-auto mb-3"></i><div class="font-display font-bold text-white">Pricing your collection\u2026</div><div class="text-xs text-slate-400 mt-1">${w.done} of ${w.total || '?'} sets done</div></div>`); return; }
+  if (w.state === 'error') { container.innerHTML = shell(`<div class="rounded-2xl bg-slate-900/90 border border-red-500/30 p-8 text-center"><div class="font-display font-bold text-red-300">${esc(w.error || 'Could not load prices')}</div><button data-action="calc-worth" class="mt-4 ${btn}">Try again</button></div>`); return; }
+  if (!w.at) { container.innerHTML = shell(`<div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-8 text-center"><div class="font-display font-bold text-white">No price check yet</div><p class="text-xs text-slate-400 mt-1">This looks up live prices for every card you own.</p><button data-action="calc-worth" class="mt-4 ${btn}">Calculate now</button></div>`); return; }
+
+  const all = worthDetail(), detail = all.filter(d => !d.nodata), uncovered = all.filter(d => d.nodata), issues = f => f.unpriced > 0 || f.state !== 'ok';
+  const unpricedTotal = detail.reduce((n, d) => n + d.unpriced, 0), bad = uncovered.length;
+  const shown = worthUi.filter === 'issues' ? detail.filter(issues) : detail;
+  const uncoveredHtml = uncovered.length ? `<details class="rounded-xl bg-slate-900/50 border border-slate-800 overflow-hidden"><summary class="px-3 py-2.5 cursor-pointer text-xs text-slate-400 hover:text-slate-200 select-none">No price data available \u00b7 ${uncovered.length} set${uncovered.length === 1 ? '' : 's'}, ${uncovered.reduce((n, d) => n + d.rows.length, 0)} owned cards <span class="text-slate-600">(left out of the totals)</span></summary><div class="px-3 pb-2">${uncovered.map(d => `<div class="flex items-baseline gap-2 py-1.5 border-t border-slate-800/80 text-xs"><span class="text-slate-200 truncate min-w-0">${esc(d.set.name)}</span><span class="ml-auto text-slate-500 flex-shrink-0 text-right">${d.rows.length} cards \u00b7 ${d.set.isJapanese ? 'Japanese set' : d.state === 'skipped' ? 'not matched to a price source' : 'no price data'}</span></div>`).join('')}</div></details>` : '';
+  const chip = (label, val, tone) => `<div class="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2"><div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">${label}</div><div class="font-display font-bold text-lg ${tone}">${val}</div></div>`;
+  const pill = (k, label) => `<button data-action="worth-filter" data-wf="${k}" class="px-3 py-1.5 rounded-lg font-medium transition ${worthUi.filter === k ? 'text-white bg-slate-800' : 'text-slate-400 hover:text-white'}">${label}</button>`;
+  const money = n => fmtMoney(n);
+  const setHtml = d => {
+    const rows = (worthUi.filter === 'issues' ? d.rows.filter(r => r.price == null) : d.rows).slice().sort((a, b) => (a.price == null) - (b.price == null) || (b.price * b.copies || 0) - (a.price * a.copies || 0));
+    const badge = d.state === 'ok' ? (d.src && d.src !== 'TCGplayer' ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700" title="The main source had nothing for this set, so ${esc(d.src)} prices were used">via ${esc(d.src)}</span>` : '') : `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold ${d.state === 'stale' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'bg-red-500/15 text-red-300 border border-red-500/30'}">${d.state === 'stale' ? 'Old prices' : 'Not priced'}</span>`;
+    const tr = r => `<tr class="border-t border-slate-800/80 ${r.price == null ? 'bg-amber-500/5' : ''}"><td class="py-1.5 pr-2 text-slate-400 tabular-nums">${esc(pad(r.c.number))}</td><td class="py-1.5 pr-2"><button ${inspectAttrs(d.set.name, r.c)} class="text-left text-slate-100 hover:text-poke-yellow transition">${esc(r.c.name)}</button>${r.rev ? ' <span class="text-[10px] text-sky-300">reverse</span>' : ''}</td><td class="py-1.5 pr-2 text-right tabular-nums text-slate-300">\u00d7${r.copies}</td>${r.price == null ? `<td colspan="2" class="py-1.5 text-right text-amber-300">${esc(r.reason)}</td>` : `<td class="py-1.5 pr-2 text-right tabular-nums text-slate-300">${money(r.price)}</td><td class="py-1.5 text-right tabular-nums font-semibold text-white">${money(r.price * r.copies)}</td>`}</tr>`;
+    return `<details class="rounded-xl bg-slate-900/80 border border-slate-800 overflow-hidden" ${worthUi.filter === 'issues' ? 'open' : ''}>
+      <summary class="flex items-center gap-2 px-3 py-2.5 cursor-pointer hover:bg-slate-900 select-none">
+        <span class="font-display font-bold text-sm text-white truncate min-w-0">${esc(d.set.name)}</span>${badge}
+        <span class="text-[11px] text-slate-400 flex-shrink-0">${d.unique} priced${d.unpriced ? ` \u00b7 <span class="text-amber-300">${d.unpriced} unpriced</span>` : ''}</span>
+        <span class="ml-auto font-bold text-sky-300 tabular-nums flex-shrink-0">${money(d.usd)}</span>
+      </summary>
+      ${d.note ? `<div class="px-3 py-2 text-xs text-amber-200 bg-amber-500/10 border-t border-slate-800">${esc(d.note)}</div>` : ''}
+      <div class="overflow-x-auto px-3 pb-2"><table class="w-full text-xs"><thead><tr class="text-[10px] uppercase tracking-wider text-slate-500 text-left"><th class="py-1.5 pr-2 font-semibold">#</th><th class="py-1.5 pr-2 font-semibold">Card</th><th class="py-1.5 pr-2 font-semibold text-right">Qty</th><th class="py-1.5 pr-2 font-semibold text-right">Each</th><th class="py-1.5 font-semibold text-right">Total</th></tr></thead><tbody>${rows.map(tr).join('')}</tbody></table></div>
+    </details>`;
+  };
+  container.innerHTML = shell(`
+    <div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div><div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Estimated collection value <span class="normal-case tracking-normal text-slate-500">\u00b7 beta</span></div>
+        <div class="font-display text-3xl sm:text-4xl font-extrabold text-white tracking-tight">${money(w.usd)}</div>
+        <div class="text-[11px] text-slate-500 mt-1">TCGplayer market prices, ungraded. Owned cards \u00d7 (1 + duplicates). ${esc(fxNote())} Updated ${esc(new Date(w.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</div></div>
+        <div class="flex gap-2"><button data-action="worth-csv" class="${btn}">Download CSV</button><button data-action="calc-worth" class="${btn}">Recalculate</button></div>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">
+        ${chip('Cards priced', detail.reduce((n, d) => n + d.copies, 0).toLocaleString(), 'text-emerald-300')}
+        ${chip('Unique priced', detail.reduce((n, d) => n + d.unique, 0).toLocaleString(), 'text-white')}
+        ${chip('Unpriced cards', unpricedTotal.toLocaleString(), unpricedTotal ? 'text-amber-300' : 'text-slate-300')}
+        ${chip('Sets without data', bad.toLocaleString(), 'text-slate-300')}
+      </div>
+    </div>
+    <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs">${pill('all', 'All sets')}${pill('issues', 'Problems only')}</div>
+    ${shown.length ? shown.map(setHtml).join('') : '<div class="py-10 text-center text-xs text-slate-500">Nothing to show. Every owned card was priced.</div>'}
+    ${uncoveredHtml}`);
+}
+
+function worthCsv() {
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  let csv = `Set,Number,Card,Copies,Unit price (${PRICING.currency}),Line total (${PRICING.currency}),Status\n`;
+  worthDetail().forEach(d => d.rows.forEach(r => {
+    csv += [q(d.set.name), q(r.c.number), q(r.c.name), r.copies, r.price == null ? '' : (r.price * PRICING.fx).toFixed(2), r.price == null ? '' : (r.price * r.copies * PRICING.fx).toFixed(2), q(r.price == null ? r.reason : 'Priced')].join(',') + '\n';
+  }));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = 'collection-value.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function worthTile() {
+  const w = worth;
+  let big = '—', sub = 'Tap to estimate and see the breakdown', tone = 'text-slate-400', label = 'Estimated Value';
+  if (w.state === 'loading') { big = w.total ? `${w.done}/${w.total}` : '…'; sub = 'sets priced…'; tone = 'text-sky-300'; }
+  else if (w.state === 'error') { sub = (w.error || 'Could not load prices') + '. Tap for details'; tone = 'text-red-300'; }
+  else if (w.state === 'done') {
+    big = fmtMoney(w.usd); tone = 'text-sky-300';
+    const bits = [`${w.copies.toLocaleString()} cards priced`];
+    if (w.unpriced) bits.push(`${w.unpriced} unpriced`);
+    if (w.skipped || w.failed || w.zero) bits.push(`${w.skipped + w.failed + (w.zero || 0)} sets without prices`);
+    bits.push(`updated ${new Date(w.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`);
+    sub = bits.join(' · ') + ' · tap for breakdown';
+  }
+  return `<div data-action="open-value" role="button" tabindex="0" aria-busy="${w.state === 'loading'}" aria-label="Estimated collection value. ${esc(sub)}" title="TCGplayer market prices, ungraded. Counts owned cards plus duplicates. ${esc(fxNote())} Estimate only." class="col-span-2 group bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-sky-500/50 rounded-xl p-3 flex items-center gap-3 shadow-sm transition cursor-pointer">
+      <div class="w-9 h-9 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400 flex-shrink-0"><i data-lucide="${w.state === 'loading' ? 'loader' : 'coins'}" class="w-5 h-5 ${w.state === 'loading' ? 'animate-spin' : ''}"></i></div>
+      <div class="min-w-0 flex-1">
+        <span class="text-[10px] uppercase font-semibold tracking-wider text-slate-400 block leading-tight">${label} <span class="normal-case tracking-normal text-slate-500">· beta</span></span>
+        <div class="flex items-baseline gap-2 mt-0.5 flex-wrap"><span class="font-display text-2xl sm:text-3xl font-extrabold text-white leading-none tracking-tight">${esc(big)}</span><span class="text-[11px] ${tone}">${esc(sub)}</span></div>
+      </div>
+    </div>`;
+}
+/* PRICING END */
+
+async function calcWorth() {
+  if (worth.state === 'loading') return;
+  Object.assign(worth, { state: 'loading', done: 0, total: 0, error: null });
+  priceRun.tcgcsvDown = !PRICING.useTcgcsv;
+  refreshWorthUI();
+  await refreshFx(true);
+  try {
+    const p = preloadOwnedSets(); if (p) await p;
+    const sets = appData.sets.filter(s => isVisible(s) && (s.cards || []).length);
+    for (const s of sets) if (!s.ptcg && !s.isJapanese && !s.enriched) { try { s.enriched = await enrichSet(s); } catch (e) {} }
+    worth.total = sets.length;
+    const cache = priceCache();
+    const sum = { usd: 0, copies: 0, unique: 0, unpriced: 0, skipped: 0, failed: 0, zero: 0 };
+    const status = {};
+    refreshWorthUI();
+    for (const s of sets) {
+      let map = null;
+      if (s.isJapanese || (!s.ptcg && !s.dexId)) { sum.skipped++; status[s.id] = { k: 'skipped' }; }
+      else { try { const r = await getSetPrices(s, cache); map = r.map; status[s.id] = { k: r.stale ? 'stale' : 'ok', src: r.src, ck: r.ck }; } catch (e) { console.warn(`Pricing failed for "${s.name}":`, e); sum.failed++; status[s.id] = { k: 'failed', err: (e && e.message) || 'unknown error' }; } }
+      const v = valueSet(s, map);
+      sum.usd += v.usd; sum.copies += v.copies; sum.unique += v.unique;
+      if (map && v.unique === 0 && v.unpriced > 0) sum.zero++; else if (map) sum.unpriced += v.unpriced;   // cards in sets with no data aren't 'unpriced', the whole set is just uncovered
+      worth.done++; refreshWorthUI();
+      if (map && worth.done < sets.length) await sleep(120);
+    }
+    if (sets.length && sum.failed === sets.length) throw new Error('Price service unreachable. Try again later');
+    Object.assign(worth, sum, { state: 'done', at: Date.now(), status });
+    store.set(PRICING.resultKey, JSON.stringify({ ...sum, at: worth.at, status }));
+  } catch (e) {
+    Object.assign(worth, { state: 'error', error: e.message || 'Could not load prices' });
+  }
+  refreshWorthUI();
+}
+/* ---------- Debug runner (price lookup diagnostics) ---------- */
+async function probe(url) {
+  const ctl = new AbortController(), t0 = performance.now(), t = setTimeout(() => ctl.abort(), PRICING.timeoutMs);
+  const isPtcg = url.startsWith(PRICING.api.replace(/\/cards$/, ''));
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: isPtcg && PRICING.apiKey ? { 'X-Api-Key': PRICING.apiKey } : {} });
+    const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch (e) {}
+    return { ok: r.ok, status: r.status, ms: Math.round(performance.now() - t0), text, json };
+  } catch (e) {
+    return { ok: false, status: 0, ms: Math.round(performance.now() - t0), err: e.name === 'AbortError' ? `timed out after ${PRICING.timeoutMs / 1000}s` : `${e.name}: ${e.message} (network error or blocked by CORS)` };
+  } finally { clearTimeout(t); }
+}
+
+async function runPriceDebug() {
+  const d = worthDebug; if (d.running) return;
+  const input = document.getElementById('worthDebugTerms'); if (input) d.terms = input.value;
+  const terms = d.terms.split(',').map(t => t.trim()).filter(Boolean);
+  d.running = true; d.lines = [];
+  const refresh = () => { if (!appData.activeSetId && appData.libraryFilter === 'value') renderMainContent(); };
+  const log = (...a) => { d.lines.push(a.join(' ')); refresh(); };
+  const nrm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const stripZ = x => nrm(x).replace(/^([a-z]+)0+(\d)/, '$1$2');
+  const short = (x, n = 260) => { const t = typeof x === 'string' ? x : JSON.stringify(x); return t.length > n ? t.slice(0, n) + '\u2026' : t; };
+  const res = r => r.err ? `  -> FAILED: ${r.err}` : `  -> HTTP ${r.status} in ${r.ms}ms`;
+  const PTCG = PRICING.api.replace(/\/cards$/, '');
+  const verdict = [];
+  try {
+    log(`Terms: ${terms.join(' | ')}`, `\nPrice API: ${PTCG}${PRICING.apiKey ? ' (with API key)' : ' (no API key)'}`, `\nTime: ${new Date().toString()}`);
+
+    // A. what this site knows
+    log('\n=== A. Your site\u2019s record of the set ===');
+    const score = x => terms.filter(t => { const n = nrm(t); return n && (nrm(x.name).includes(n) || (nrm(x.name).length > 3 && n.includes(nrm(x.name))) || stripZ(x.code) === stripZ(t) || nrm(x.tab) === n); }).length;
+    const mine = appData.sets.map(x => [x, score(x)]).filter(a => a[1]).sort((a, b) => b[1] - a[1]).map(a => a[0]).slice(0, 4);
+    if (!mine.length) log('No set in your sheet matches those terms.');
+    const cache = priceCache();
+    mine.forEach(x => {
+      const owned = (x.cards || []).filter(c => c.status !== 'need');
+      log(`Set "${x.name}"`, `\n  id=${x.id} code=${x.code} tab=${x.tab} isJapanese=${!!x.isJapanese}`, `\n  dexId (TCGdex)=${x.dexId || 'NONE'}  ptcg (pokemontcg.io id)=${x.ptcg || 'NONE'}  enriched=${!!x.enriched}`,
+        `\n  cards loaded=${(x.cards || []).length}  owned=${owned.length}  sample owned numbers: ${owned.slice(0, 6).map(c => `${c.number}\u2192key "${cardKey(c.number)}"`).join(', ') || 'none'}`,
+        `\n  last price status: ${short(worth.status && worth.status[x.id] || 'none')}`,
+        `\n  price cache for "${x.ptcg}": ${cache[x.ptcg] ? `${Object.keys(cache[x.ptcg].v).length} cards, ${Math.round((Date.now() - cache[x.ptcg].t) / 60000)} min old` : 'none'}`);
+    });
+
+    // B. what TCGdex calls it
+    log('\n=== B. TCGdex ===');
+    let idx = [];
+    try { idx = await dexIndex('en'); log(`Set index loaded: ${idx.length} sets`); } catch (e) { log(`Set index FAILED: ${e.message}`); }
+    const hits = idx.filter(e => terms.some(t => { const n = nrm(t); return n && (stripZ(e.id) === stripZ(t) || nrm(e.name).includes(n) || (nrm(e.name).length > 3 && n.includes(nrm(e.name)))); }));
+    log(hits.length ? `Index entries matching your terms:\n  ${hits.slice(0, 8).map(e => short(e, 160)).join('\n  ')}` : 'No TCGdex index entries match those terms.');
+    mine.forEach(x => {
+      const cleanCode = String(x.code || '').replace(/^jp[-_\s]*/i, '').toLowerCase();
+      const tried = [cleanCode, x.code, x.tab, x.name].filter(Boolean).map(c => `${c} \u2192 ${(findDexEntry(idx, c) || {}).id || 'no match'}`);
+      log(`How the site matches "${x.name}":\n  ${tried.join('\n  ')}`, `\n  ptcgCode(${x.dexId}) = ${x.dexId ? ptcgCode(x.dexId) : 'n/a'}`);
+    });
+    const dexId = (mine.find(x => x.dexId) || {}).dexId || (hits[0] || {}).id;
+    let tcgdexCards = [];
+    if (dexId) {
+      const u = `${TCGDEX}/en/sets/${encodeURIComponent(dexId)}`; log(`GET ${u}`); const r = await probe(u); log(res(r));
+      if (r.json) { tcgdexCards = r.json.cards || []; log(`  name="${r.json.name}" id=${r.json.id} release=${r.json.releaseDate} cards listed=${tcgdexCards.length} official=${short(r.json.cardCount || '')}`); verdict.push(`TCGdex set id for this set: ${r.json.id}`); }
+      const mineCards = (mine[0] || {}).cards || [], owned = mineCards.filter(c => c.status !== 'need');
+      const wantKeys = [...new Set([...terms.filter(t => /^\d{1,3}$/.test(t)).map(t => cardKey(t)), ...(owned[0] ? [cardKey(owned[0].number)] : [])])];
+      if (!wantKeys.length) wantKeys.push('1');
+      for (const k of wantKeys) {
+        const mc = mineCards.find(c => cardKey(c.number) === k), row = tcgdexCards.find(c => cardKey(c.localId) === k);
+        log(`\nCard #${k}${mc ? ` in your sheet: "${mc.name}" status=${mc.status} duplicates=${mc.duplicates} isRev=${!!mc.isRev}` : ' (not in your sheet)'}`);
+        if (!row) { log(`  TCGdex\u2019s listing for ${dexId} has no card numbered ${k}`); verdict.push(`#${k}: not in TCGdex listing`); continue; }
+        const cu = `${TCGDEX}/en/cards/${encodeURIComponent(row.id)}`; log(`GET ${cu}`); const cr = await probe(cu); log(res(cr));
+        if (cr.json) { const pr = cr.json.pricing, pick = pickTcgdexPrices(pr); log(`  TCGdex name="${cr.json.name}" pricing present: ${!!pr}`, pr ? `\n  pricing: ${short(pr, 600)}` : '', `\n  site would use: ${pick ? `base=${pick[0]} reverse=${pick[1]} (USD)` : 'NOTHING (no USD TCGplayer price)'}`); verdict.push(`#${k} ${cr.json.name}: ${pick ? `priced via TCGdex (${pick[0] ?? pick[1]})` : 'no TCGplayer USD price on TCGdex'}`); }
+      }
+    } else log('No TCGdex set id found, so no TCGdex set/card probes.');
+
+    // C. pokemontcg.io
+    log('\n=== C. pokemontcg.io ===');
+    const ids = [...new Set([...mine.map(x => x.ptcg), dexId && ptcgCode(dexId), ...terms.map(t => nrm(t)).filter(t => /^[a-z]+\d+$/.test(t)), ...terms.map(t => stripZ(t)).filter(t => /^[a-z]+\d+$/.test(t))].filter(Boolean))];
+    log(`Candidate set ids to try: ${ids.join(', ') || 'none'}`);
+    const pq = async (label, path) => { const u = `${PTCG}/${path}`; log(`${label}\n  GET ${u}`); const r = await probe(u); log(res(r)); return r; };
+    const newest = await pq('Newest sets the API knows about', 'sets?orderBy=-releaseDate&pageSize=6&select=id,name,releaseDate,ptcgoCode,total');
+    if (newest.json) { log('  ' + (newest.json.data || []).map(x => `${x.id} "${x.name}" ${x.releaseDate} ptcgo=${x.ptcgoCode || '-'} total=${x.total}`).join('\n  ')); const top = (newest.json.data || [])[0]; verdict.push(`pokemontcg.io newest set: ${top ? `${top.id} (${top.releaseDate})` : 'none'}`); }
+    const series = await pq('Mega Evolution series sets', `sets?q=${encodeURIComponent('series:"Mega Evolution"')}&select=id,name,releaseDate,ptcgoCode&pageSize=20`);
+    if (series.json) log('  ' + ((series.json.data || []).map(x => `${x.id} "${x.name}" ${x.releaseDate}`).join('\n  ') || '(none)'));
+    for (const id of ids) {
+      const r = await pq(`Set by id "${id}"`, `sets?q=${encodeURIComponent('id:' + id)}&select=id,name,releaseDate,ptcgoCode,total`);
+      if (r.json) log(`  found: ${short((r.json.data || []).map(x => `${x.id} "${x.name}" total=${x.total}`)) || 'nothing'}`);
+      const c = await pq(`Cards in set.id "${id}"`, `cards?q=${encodeURIComponent('set.id:' + id)}&pageSize=3&select=id,number,name,tcgplayer`);
+      if (c.json) { const row = (c.json.data || [])[0]; log(`  totalCount=${c.json.totalCount}`, row ? `\n  first: ${row.id} "${row.name}" tcgplayer.prices=${short(row.tcgplayer && row.tcgplayer.prices || 'none', 200)}` : ''); verdict.push(`pokemontcg.io cards for set.id:${id} = ${c.json.totalCount}`); }
+    }
+    const variants = new Set();
+    terms.forEach(t => { variants.add(t); const part = t.split(/\s+-\s+|:/).pop().trim(); if (part) variants.add(part); });
+    for (const t of variants) {
+      const r = await pq(`Set name "${t}"`, `sets?q=${encodeURIComponent(`name:"${t}"`)}&select=id,name,releaseDate,ptcgoCode,total`);
+      if (r.json) log(`  found: ${short((r.json.data || []).map(x => `${x.id} "${x.name}" ${x.releaseDate}`)) || 'nothing'}`);
+      if (/^[a-z]+\d+$/i.test(nrm(t))) { const r2 = await pq(`Set ptcgoCode "${t.toUpperCase()}"`, `sets?q=${encodeURIComponent('ptcgoCode:' + nrm(t).toUpperCase())}&select=id,name,releaseDate,ptcgoCode`); if (r2.json) log(`  found: ${short((r2.json.data || []).map(x => `${x.id} "${x.name}"`)) || 'nothing'}`); }
+    }
+    const sample = ((mine[0] || {}).cards || []).find(c => c.status !== 'need');
+    if (sample) {
+      const r = await pq(`Where does the API file the card "${sample.name}"?`, `cards?q=${encodeURIComponent(`name:"${sample.name}"`)}&orderBy=-set.releaseDate&pageSize=6&select=id,name,number,set`);
+      if (r.json) log('  ' + ((r.json.data || []).map(x => `${x.id} \u2192 set ${x.set && x.set.id} "${x.set && x.set.name}" ${x.set && x.set.releaseDate}`).join('\n  ') || '(no results)'));
+    }
+    log('\n=== D. tcgcsv.com (switched off in the site: browsers can\u2019t read it; shown for reference) ===');
+    {
+      const gu = `${PRICING.tcgcsv}/groups`; log(`GET ${gu}`); const gr = await probe(gu); log(res(gr));
+      if (gr.json) {
+        const groups = (gr.json.results || []).map(g => ({ id: g.groupId, name: g.name, abbr: g.abbreviation || '' }));
+        log(`  ${groups.length} Pok\u00e9mon groups loaded`);
+        const gm = groups.filter(g => terms.some(t => { const n = nrm(t); return n.length > 2 && !/^\d+$/.test(n) && (stripZ(g.name.split(':')[0]) === stripZ(t) || nrm(g.name).includes(n) || nrm(g.abbr) === n); }));
+        log(gm.length ? `Groups matching your terms:\n  ${gm.slice(0, 8).map(g => `${g.id} "${g.name}" abbr=${g.abbr}`).join('\n  ')}` : 'No TCGplayer group matches those terms.');
+        mine.forEach(x => { const g = findTcgcsvGroup(groups, x); log(`Site\u2019s match for "${x.name}": ${g ? `${g.id} "${g.name}"` : 'NONE'}`); });
+        const g0 = (mine[0] && findTcgcsvGroup(groups, mine[0])) || gm[0];
+        if (g0) {
+          const pu = `${PRICING.tcgcsv}/${g0.id}/products`, qu = `${PRICING.tcgcsv}/${g0.id}/prices`;
+          log(`GET ${pu}`); const pr = await probe(pu); log(res(pr)); log(`GET ${qu}`); const qr = await probe(qu); log(res(qr));
+          if (pr.json && qr.json) {
+            const prods = pr.json.results || [], rows = qr.json.results || [];
+            const numOf = p => ((p.extendedData || []).find(e => e.name === 'Number') || {}).value;
+            const numbered = prods.filter(numOf);
+            log(`  products=${prods.length} (numbered cards=${numbered.length}) price rows=${rows.length}`);
+            const map = await fetchTcgcsvPrices(g0);
+            const priced = Object.values(map).filter(Boolean).length;
+            log(`  site would price ${priced} of ${Object.keys(map).length} card numbers`);
+            verdict.push(`tcgcsv group ${g0.id} "${g0.name}": ${priced}/${Object.keys(map).length} card numbers priced`);
+            const nums = terms.filter(t => /^\d{1,3}$/.test(t)).map(t => cardKey(t));
+            if (!nums.length && mine[0]) { const o = (mine[0].cards || []).find(c => c.status !== 'need'); if (o) nums.push(cardKey(o.number)); }
+            nums.forEach(k => {
+              const ps = numbered.filter(p => cardKey(numOf(p)) === k);
+              log(`\nCard #${k} on TCGplayer: ${ps.length ? '' : 'no product with that number'}`);
+              ps.forEach(p => log(`  product ${p.productId} "${p.name}" Number=${numOf(p)}`, '\n    ' + (rows.filter(r => r.productId === p.productId).map(r => `${r.subTypeName}: market=${r.marketPrice} mid=${r.midPrice} low=${r.lowPrice}`).join('\n    ') || 'no price rows')));
+              log(`  site would use: ${map[k] ? `base=${map[k][0]} reverse=${map[k][1]} (USD)` : 'NOTHING'}`);
+              verdict.push(`#${k}: ${map[k] ? 'priced from TCGplayer data' : 'no TCGplayer price in tcgcsv'}`);
+            });
+          }
+        }
+      } else log('  (If this says blocked by CORS, the browser isn\u2019t allowed to read tcgcsv.com directly. Tell me and I\u2019ll switch approach.)');
+    }
+    log('\n=== Summary ===', '\n' + (verdict.join('\n') || 'No conclusions could be drawn (see errors above).'));
+  } catch (e) {
+    log(`\nDebug run crashed: ${e && e.stack || e}`);
+  }
+  d.running = false; refresh();
+}
+
+function refreshWorthUI() {
+  renderStats();
+  if (!appData.activeSetId && appData.libraryFilter === 'value') renderMainContent();
+  icons();
+}
+// The total is stored in USD and converted when shown, so a new rate updates it instantly.
+setTimeout(() => refreshFx(false).then(() => { try { if (appData.sets && appData.sets.length) refreshWorthUI(); } catch (e) {} }), 1500);
+function ensureWorth() { if (appData.sets.length && worth.state !== 'loading' && worth.state !== 'error' && !worth.at) calcWorth(); }
+
 const ptcgCode = id => String(id).replace(/^([a-z]+)0*(\d+)\.5$/i, '$1$2pt5').replace(/^([a-z]+)0+(\d)/i, '$1$2');
 
 async function enrichSet(set) {
@@ -883,12 +1452,14 @@ function parseCardNum(raw) {
   return m ? parseInt(m[0], 10) : 0;
 }
 
+// "Secret" = outside the base set: numbered above the base size, or a non-numeric number such as R, RGB, TG01.
+// Needs a Base Set Size (column M of the Sets tab); without one nothing counts as secret.
 function isSecretCard(set, card) {
   const baseTotal = Number(set && set.manifestBase) || 0;
   if (baseTotal <= 0) return false;
   const numStr = String(card && card.number || '').trim();
-  const n = parseCardNum(numStr);
-  return n > baseTotal || (n === 0 && /^[A-Z]/i.test(numStr));
+  if (!numStr) return false;
+  return parseCardNum(numStr) > baseTotal || /^[A-Za-z]/.test(numStr);
 }
 
 function getSetStats(set) {
@@ -897,7 +1468,7 @@ function getSetStats(set) {
   const hasExplicitBase = Number(set.manifestBase) > 0;
   const baseTotal = hasExplicitBase ? Number(set.manifestBase) : (manifestTotal || cards.length || 0);
 
-if (cards.length) {
+  if (cards.length) {
     const baseCards = cards.filter(c => !isSecretCard(set, c));
     const secretCards = cards.filter(c => isSecretCard(set, c));
     const ownedBase = baseCards.filter(isOwned).length;
@@ -1045,7 +1616,7 @@ function renderStats() {
           <span class="text-[11px] text-amber-300">cards sought</span>
         </div>
       </div>
-    </div>`;
+    </div>` + (appData.activeSetId || appData.libraryFilter === 'value' ? '' : worthTile());
 }
 
 const FILTERS = [['all', 'All'], ['need', 'Need'], ['own', 'Owned'], ['dupe', 'Duplicates'], ['secret', 'Secrets']];
@@ -1081,10 +1652,10 @@ function renderMainContent() {
   $('noSetsFallback').classList.toggle('hidden', !empty || loadingFirst);
   if (empty) { container.innerHTML = loadingFirst ? `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4" role="status" aria-label="Loading your collection">${'<div class="rounded-2xl bg-slate-900 border border-slate-800/80 aspect-[2.5/3.6] animate-pulse"></div>'.repeat(6)}</div>` : ''; back.classList.add('hidden'); back.classList.remove('inline-flex'); return; }
   const active = !!appData.activeSetId;
-  const isSpecialView = active || appData.libraryFilter === 'wanted';
+  const isSpecialView = active || appData.libraryFilter === 'wanted' || appData.libraryFilter === 'value';
   back.classList.toggle('hidden', !isSpecialView); 
   back.classList.toggle('inline-flex', isSpecialView);
-  if (active) renderActiveSetView(container); else renderLibraryShelf(container);
+  if (active) renderActiveSetView(container); else if (appData.libraryFilter === 'value') renderValueView(container); else renderLibraryShelf(container);
   mountSearchInput(active);
   if (searchWasFocused) {
     const input = $('searchInput');
@@ -1128,8 +1699,7 @@ function renderSetCard(set) {
 function renderLibraryShelf(container) {
   const q = appData.searchQuery.toLowerCase().trim();
   const f = appData.filterStatus;
-  const passes = (c, s) => f === 'all' || (f === 'need' && c.status === 'need') || (f === 'own' && isOwned(c)) || (f === 'dupe' && c.duplicates > 0) || (f === 'secret' && isSecretCard(s, c));const isSecretInSet = (c, s) => Number(s.manifestBase) > 0 && parseCardNum(c.number) > Number(s.manifestBase);
-  const passes = (c, s) => f === 'all' || (f === 'need' && c.status === 'need') || (f === 'own' && isOwned(c)) || (f === 'dupe' && c.duplicates > 0) || (f === 'secret' && isSecretInSet(c, s));
+  const passes = (c, s) => f === 'all' || (f === 'need' && c.status === 'need') || (f === 'own' && isOwned(c)) || (f === 'dupe' && c.duplicates > 0) || (f === 'secret' && isSecretCard(s, c));
   const setPasses = s => {
     const st = getSetStats(s);
     if (appData.libraryFilter === 'wanted') return false;
@@ -1297,11 +1867,8 @@ function renderActiveSetView(container) {
 
   const q = appData.searchQuery.toLowerCase().trim(), f = appData.filterStatus;
   const isBinder = appData.viewMode === 'binder';
-  const hasExplicitBase = Number(set.manifestBase) > 0;
-  const baseTotal = hasExplicitBase ? Number(set.manifestBase) : (Number(set.manifestTotal) || 0);
-  const isSecretCard = c => hasExplicitBase && parseCardNum(c.number) > baseTotal;
 
-const cards = set.cards.filter(c => (!q || c._q.includes(q)) && (
+  const cards = set.cards.filter(c => (!q || c._q.includes(q)) && (
     isBinder || 
     f === 'all' || 
     (f === 'need' && c.status === 'need') || 
@@ -1365,8 +1932,8 @@ function renderCardsTable(set, cards) {
   }).join('');
 
   const rows = cards.map((c, idx) => {
-    const isSec = isSecretCard(c);
-    const isFirstSecret = isSec && (idx === 0 ? false : !isSecretCard(cards[idx - 1]));
+    const isSec = isSecretCard(set, c);
+    const isFirstSecret = isSec && (idx === 0 ? false : !isSecretCard(set, cards[idx - 1]));
     const divider = isFirstSecret ? `<tr class="border-none pointer-events-none" aria-hidden="true"><td colspan="${colCount}" class="p-0 py-2.5"><div class="h-0.5 rounded-full bg-gradient-to-r from-transparent via-amber-400/50 to-transparent"></div></td></tr>` : '';
 
     const rowClass = isSec
@@ -1392,8 +1959,6 @@ function renderCardsTable(set, cards) {
 
 function renderCardsSecrets(set, cards) {
   const allSecrets = set.cards.filter(c => isSecretCard(set, c));
-  const baseTotal = hasExplicitBase ? Number(set.manifestBase) : (Number(set.manifestTotal) || 0);
-  const allSecrets = set.cards.filter(c => hasExplicitBase && parseCardNum(c.number) > baseTotal);
   const total = allSecrets.length;
   const ownedN = allSecrets.filter(isOwned).length;
   const dupesN = allSecrets.filter(c => c.duplicates > 0).length;
@@ -1915,6 +2480,18 @@ const ACTIONS = {
   'close-inspector'() { hideCardInspector(); }
 };
 
+ACTIONS['calc-worth'] = () => calcWorth();
+ACTIONS['open-value'] = () => {
+  appData.activeSetId = null; appData.libraryPage = 'sets'; appData.libraryFilter = 'value';
+  if (window.location.hash.toLowerCase() !== '#value') history.pushState(null, '', '#value');
+  window.scrollTo({ top: 0, behavior: 'auto' });
+  renderApp(); ensureWorth();
+};
+ACTIONS['worth-filter'] = el => { worthUi.filter = el.dataset.wf === 'issues' ? 'issues' : 'all'; renderMainContent(); icons(); };
+ACTIONS['worth-csv'] = () => worthCsv();
+ACTIONS['debug-run'] = () => runPriceDebug();
+ACTIONS['debug-copy'] = () => { const t = worthDebug.lines.join('\n'); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => {}, () => { const pre = document.querySelector('details pre'); if (pre) { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); } }); };
+
 document.addEventListener('click', e => {
   const note = e.target.closest('[data-note]');
   if (note && matchMedia('(hover: none)').matches) { showNote(note, e); setTimeout(hideNote, 2500); }
@@ -1981,11 +2558,19 @@ async function saveAndSync() {
 function checkUrlHash() {
   const rawHash = decodeURIComponent(window.location.hash.replace(/^#\/?/, '').trim());
   if (!rawHash) {
-    if (appData.activeSetId || appData.libraryFilter === 'wanted') ACTIONS.library();
+    if (appData.activeSetId || appData.libraryFilter === 'wanted' || appData.libraryFilter === 'value') ACTIONS.library();
     return;
   }
 
   const cleanHash = rawHash.toLowerCase();
+  if (cleanHash === 'value' || cleanHash === 'worth') {
+    appData.activeSetId = null;
+    appData.libraryPage = 'sets';
+    appData.libraryFilter = 'value';
+    renderApp();
+    ensureWorth();
+    return;
+  }
   if (cleanHash === 'hunt' || cleanHash === 'wanted') {
     appData.activeSetId = null;
     appData.libraryPage = 'sets';

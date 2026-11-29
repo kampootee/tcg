@@ -393,8 +393,12 @@ const PRICING = {
   useTcgcsv: false,
   api: 'https://api.pokemontcg.io/v2/cards',
   apiKey: '',                 // optional free key from dev.pokemontcg.io (raises rate limits)
-  currency: 'USD',            // display currency code
-  fx: 1,                      // multiply USD by this (e.g. currency:'GBP', fx:0.75)
+  currency: 'GBP',            // display currency (any ECB currency code, or 'USD' for no conversion)
+  fx: 0.75,                   // fallback USD->currency rate, only used until a live rate has been fetched
+  fxKey: 'poke_vault_fx_v1',
+  fxTtlMs: 6 * 60 * 60 * 1000,
+  fxStatus: 'fallback',       // 'live' | 'cached' | 'fallback'
+  fxDate: null,
   ttlMs: 12 * 60 * 60 * 1000, // cache lifetime per set
   cacheKey: 'poke_vault_prices_v1',
   resultKey: 'poke_vault_worth_v1',
@@ -405,6 +409,39 @@ const worth = { state: 'idle', done: 0, total: 0, usd: 0, copies: 0, unique: 0, 
 try { const last = JSON.parse(store.get(PRICING.resultKey) || 'null'); if (last && typeof last.usd === 'number') Object.assign(worth, last, { state: 'done' }); } catch (e) {}
 
 const fmtMoney = usd => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: PRICING.currency, maximumFractionDigits: usd >= 1000 ? 0 : 2 }).format(usd * PRICING.fx); } catch (e) { return `${(usd * PRICING.fx).toFixed(2)} ${PRICING.currency}`; } };
+
+// ---- Live USD -> display currency rate (ECB reference rates via frankfurter.dev, no key) ----
+(function loadSavedFx() {
+  try {
+    const f = JSON.parse(store.get(PRICING.fxKey) || 'null');
+    if (f && f.cur === PRICING.currency && f.rate > 0) { PRICING.fx = f.rate; PRICING.fxDate = f.date; PRICING.fxStatus = 'cached'; }
+  } catch (e) {}
+  if (PRICING.currency === 'USD') { PRICING.fx = 1; PRICING.fxStatus = 'live'; }
+})();
+async function refreshFx(force) {
+  if (PRICING.currency === 'USD') return false;
+  let saved = null; try { saved = JSON.parse(store.get(PRICING.fxKey) || 'null'); } catch (e) {}
+  if (!force && saved && saved.cur === PRICING.currency && Date.now() - saved.t < PRICING.fxTtlMs) { PRICING.fx = saved.rate; PRICING.fxDate = saved.date; PRICING.fxStatus = 'live'; return false; }
+  try {
+    const d = await fetchPriceJson(`https://api.frankfurter.dev/v1/latest?from=USD&to=${encodeURIComponent(PRICING.currency)}`, 8000);
+    const r = d && d.rates && d.rates[PRICING.currency];
+    if (!(r > 0)) throw new Error('no rate in response');
+    PRICING.fx = r; PRICING.fxDate = d.date || null; PRICING.fxStatus = 'live';
+    store.set(PRICING.fxKey, JSON.stringify({ cur: PRICING.currency, rate: r, date: PRICING.fxDate, t: Date.now() }));
+    return true;
+  } catch (e) {
+    PRICING.fxStatus = saved && saved.cur === PRICING.currency ? 'cached' : 'fallback';
+    return false;
+  }
+}
+function fxNote() {
+  if (PRICING.currency === 'USD') return 'Prices shown in USD.';
+  const sym = (() => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: PRICING.currency }).format(0).replace(/[\d.,\s]/g, ''); } catch (e) { return PRICING.currency; } })();
+  const d = PRICING.fxDate ? new Date(PRICING.fxDate + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
+  if (PRICING.fxStatus === 'live') return `Converted from USD at ${sym}${PRICING.fx.toFixed(4)} per $1 (ECB rate${d ? ', ' + d : ''}).`;
+  if (PRICING.fxStatus === 'cached') return `Converted from USD at ${sym}${PRICING.fx.toFixed(4)} per $1 (last saved rate${d ? ' from ' + d : ''}; live rate unavailable).`;
+  return `Live exchange rate unavailable, so a fixed estimate of ${sym}${PRICING.fx} per $1 is being used.`;
+}
 
 // pokemontcg.io card -> [basePrice, reverseHoloPrice] (USD, null when unknown)
 function pickVariantPrices(tcg) {
@@ -421,8 +458,8 @@ function pickVariantPrices(tcg) {
   return base == null && rev == null ? null : [base, rev];
 }
 
-async function fetchPriceJson(url) {
-  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), PRICING.timeoutMs);
+async function fetchPriceJson(url, ms) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms || PRICING.timeoutMs);
   try {
     const r = await fetch(url, { signal: ctl.signal, headers: PRICING.apiKey && url.startsWith(PRICING.api.replace(/\/cards$/, '')) ? { 'X-Api-Key': PRICING.apiKey } : {} });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -679,7 +716,7 @@ function renderValueView(container) {
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div><div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Estimated collection value <span class="normal-case tracking-normal text-slate-500">\u00b7 beta</span></div>
         <div class="font-display text-3xl sm:text-4xl font-extrabold text-white tracking-tight">${money(w.usd)}</div>
-        <div class="text-[11px] text-slate-500 mt-1">TCGplayer market prices, ungraded. Owned cards \u00d7 (1 + duplicates). Updated ${esc(new Date(w.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</div></div>
+        <div class="text-[11px] text-slate-500 mt-1">TCGplayer market prices, ungraded. Owned cards \u00d7 (1 + duplicates). ${esc(fxNote())} Updated ${esc(new Date(w.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</div></div>
         <div class="flex gap-2"><button data-action="worth-csv" class="${btn}">Download CSV</button><button data-action="calc-worth" class="${btn}">Recalculate</button></div>
       </div>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">
@@ -696,7 +733,7 @@ function renderValueView(container) {
 
 function worthCsv() {
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  let csv = 'Set,Number,Card,Copies,Unit price,Line total,Status\n';
+  let csv = `Set,Number,Card,Copies,Unit price (${PRICING.currency}),Line total (${PRICING.currency}),Status\n`;
   worthDetail().forEach(d => d.rows.forEach(r => {
     csv += [q(d.set.name), q(r.c.number), q(r.c.name), r.copies, r.price == null ? '' : (r.price * PRICING.fx).toFixed(2), r.price == null ? '' : (r.price * r.copies * PRICING.fx).toFixed(2), q(r.price == null ? r.reason : 'Priced')].join(',') + '\n';
   }));
@@ -720,7 +757,7 @@ function worthTile() {
     bits.push(`updated ${new Date(w.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`);
     sub = bits.join(' · ') + ' · tap for breakdown';
   }
-  return `<div data-action="open-value" role="button" tabindex="0" aria-busy="${w.state === 'loading'}" aria-label="Estimated collection value. ${esc(sub)}" title="TCGplayer market prices (USD, ungraded). Counts owned cards plus duplicates. Estimate only." class="col-span-2 group bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-sky-500/50 rounded-xl p-3 flex items-center gap-3 shadow-sm transition cursor-pointer">
+  return `<div data-action="open-value" role="button" tabindex="0" aria-busy="${w.state === 'loading'}" aria-label="Estimated collection value. ${esc(sub)}" title="TCGplayer market prices, ungraded. Counts owned cards plus duplicates. ${esc(fxNote())} Estimate only." class="col-span-2 group bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-sky-500/50 rounded-xl p-3 flex items-center gap-3 shadow-sm transition cursor-pointer">
       <div class="w-9 h-9 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400 flex-shrink-0"><i data-lucide="${w.state === 'loading' ? 'loader' : 'coins'}" class="w-5 h-5 ${w.state === 'loading' ? 'animate-spin' : ''}"></i></div>
       <div class="min-w-0 flex-1">
         <span class="text-[10px] uppercase font-semibold tracking-wider text-slate-400 block leading-tight">${label} <span class="normal-case tracking-normal text-slate-500">· beta</span></span>
@@ -735,6 +772,7 @@ async function calcWorth() {
   Object.assign(worth, { state: 'loading', done: 0, total: 0, error: null });
   priceRun.tcgcsvDown = !PRICING.useTcgcsv;
   refreshWorthUI();
+  await refreshFx(true);
   try {
     const p = preloadOwnedSets(); if (p) await p;
     const sets = appData.sets.filter(s => isVisible(s) && (s.cards || []).length);
@@ -907,6 +945,8 @@ function refreshWorthUI() {
   if (!appData.activeSetId && appData.libraryFilter === 'value') renderMainContent();
   icons();
 }
+// The total is stored in USD and converted when shown, so a new rate updates it instantly.
+setTimeout(() => refreshFx(false).then(() => { try { if (appData.sets && appData.sets.length) refreshWorthUI(); } catch (e) {} }), 1500);
 function ensureWorth() { if (appData.sets.length && worth.state !== 'loading' && worth.state !== 'error' && !worth.at) calcWorth(); }
 
 const ptcgCode = id => String(id).replace(/^([a-z]+)0*(\d+)\.5$/i, '$1$2pt5').replace(/^([a-z]+)0+(\d)/i, '$1$2');

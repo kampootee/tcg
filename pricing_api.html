@@ -638,7 +638,11 @@ function worthDetail() {
     else if (s.isJapanese) { state = 'skipped'; note = 'Japanese sets aren\u2019t covered by the price service yet, so none of these cards are priced.'; }
     else if (!s.ptcg && !s.dexId) { state = 'skipped'; note = 'This set couldn\u2019t be matched to the price service, so none of these cards are priced.'; }
     else { state = 'failed'; note = `No price source returned data for this set (${st.err || 'no reason recorded'}). Recalculating retries only the failed sets.`; }
-    return { set: s, state, note, src: st.src, ...valueSet(s, map, true) };
+    const v = valueSet(s, map, true);
+    const transient = /timed out|failed to fetch|networkerror|load failed|http 5\d\d|http 429/i.test(st.err || '');   // temporary outage, worth retrying
+    const nodata = state === 'skipped' || (state === 'failed' && !transient) || (v.unique === 0 && v.unpriced > 0 && (state === 'ok' || state === 'stale'));
+    if (nodata) note = state === 'failed' ? 'No price source has data for this set.' : (note || 'None of these cards have a price listed.');
+    return { set: s, state, note, src: st.src, nodata, ...v };
   }).filter(d => d.rows.length).sort((a, b) => b.usd - a.usd || a.set.name.localeCompare(b.set.name));
 }
 
@@ -649,9 +653,10 @@ function renderValueView(container) {
   if (w.state === 'error') { container.innerHTML = shell(`<div class="rounded-2xl bg-slate-900/90 border border-red-500/30 p-8 text-center"><div class="font-display font-bold text-red-300">${esc(w.error || 'Could not load prices')}</div><button data-action="calc-worth" class="mt-4 ${btn}">Try again</button></div>`); return; }
   if (!w.at) { container.innerHTML = shell(`<div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-8 text-center"><div class="font-display font-bold text-white">No price check yet</div><p class="text-xs text-slate-400 mt-1">This looks up live prices for every card you own.</p><button data-action="calc-worth" class="mt-4 ${btn}">Calculate now</button></div>`); return; }
 
-  const detail = worthDetail(), issues = f => f.unpriced > 0 || f.state !== 'ok';
-  const unpricedTotal = detail.reduce((n, d) => n + d.unpriced, 0), bad = detail.filter(d => d.state === 'skipped' || d.state === 'failed').length;
+  const all = worthDetail(), detail = all.filter(d => !d.nodata), uncovered = all.filter(d => d.nodata), issues = f => f.unpriced > 0 || f.state !== 'ok';
+  const unpricedTotal = detail.reduce((n, d) => n + d.unpriced, 0), bad = uncovered.length;
   const shown = worthUi.filter === 'issues' ? detail.filter(issues) : detail;
+  const uncoveredHtml = uncovered.length ? `<details class="rounded-xl bg-slate-900/50 border border-slate-800 overflow-hidden"><summary class="px-3 py-2.5 cursor-pointer text-xs text-slate-400 hover:text-slate-200 select-none">No price data available \u00b7 ${uncovered.length} set${uncovered.length === 1 ? '' : 's'}, ${uncovered.reduce((n, d) => n + d.rows.length, 0)} owned cards <span class="text-slate-600">(left out of the totals)</span></summary><div class="px-3 pb-2">${uncovered.map(d => `<div class="flex items-baseline gap-2 py-1.5 border-t border-slate-800/80 text-xs"><span class="text-slate-200 truncate min-w-0">${esc(d.set.name)}</span><span class="ml-auto text-slate-500 flex-shrink-0 text-right">${d.rows.length} cards \u00b7 ${d.set.isJapanese ? 'Japanese set' : d.state === 'skipped' ? 'not matched to a price source' : 'no price data'}</span></div>`).join('')}</div></details>` : '';
   const chip = (label, val, tone) => `<div class="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2"><div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">${label}</div><div class="font-display font-bold text-lg ${tone}">${val}</div></div>`;
   const pill = (k, label) => `<button data-action="worth-filter" data-wf="${k}" class="px-3 py-1.5 rounded-lg font-medium transition ${worthUi.filter === k ? 'text-white bg-slate-800' : 'text-slate-400 hover:text-white'}">${label}</button>`;
   const money = n => fmtMoney(n);
@@ -681,11 +686,12 @@ function renderValueView(container) {
         ${chip('Cards priced', detail.reduce((n, d) => n + d.copies, 0).toLocaleString(), 'text-emerald-300')}
         ${chip('Unique priced', detail.reduce((n, d) => n + d.unique, 0).toLocaleString(), 'text-white')}
         ${chip('Unpriced cards', unpricedTotal.toLocaleString(), unpricedTotal ? 'text-amber-300' : 'text-slate-300')}
-        ${chip('Sets not priced', bad.toLocaleString(), bad ? 'text-red-300' : 'text-slate-300')}
+        ${chip('Sets without data', bad.toLocaleString(), 'text-slate-300')}
       </div>
     </div>
     <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs">${pill('all', 'All sets')}${pill('issues', 'Problems only')}</div>
-    ${shown.length ? shown.map(setHtml).join('') : '<div class="py-10 text-center text-xs text-slate-500">Nothing to show. Every owned card was priced.</div>'}`);
+    ${shown.length ? shown.map(setHtml).join('') : '<div class="py-10 text-center text-xs text-slate-500">Nothing to show. Every owned card was priced.</div>'}
+    ${uncoveredHtml}`);
 }
 
 function worthCsv() {
@@ -710,7 +716,7 @@ function worthTile() {
     big = fmtMoney(w.usd); tone = 'text-sky-300';
     const bits = [`${w.copies.toLocaleString()} cards priced`];
     if (w.unpriced) bits.push(`${w.unpriced} unpriced`);
-    if (w.skipped || w.failed) bits.push(`${w.skipped + w.failed} sets unavailable`);
+    if (w.skipped || w.failed || w.zero) bits.push(`${w.skipped + w.failed + (w.zero || 0)} sets without prices`);
     bits.push(`updated ${new Date(w.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`);
     sub = bits.join(' · ') + ' · tap for breakdown';
   }
@@ -735,7 +741,7 @@ async function calcWorth() {
     for (const s of sets) if (!s.ptcg && !s.isJapanese && !s.enriched) { try { s.enriched = await enrichSet(s); } catch (e) {} }
     worth.total = sets.length;
     const cache = priceCache();
-    const sum = { usd: 0, copies: 0, unique: 0, unpriced: 0, skipped: 0, failed: 0 };
+    const sum = { usd: 0, copies: 0, unique: 0, unpriced: 0, skipped: 0, failed: 0, zero: 0 };
     const status = {};
     refreshWorthUI();
     for (const s of sets) {
@@ -743,7 +749,8 @@ async function calcWorth() {
       if (s.isJapanese || (!s.ptcg && !s.dexId)) { sum.skipped++; status[s.id] = { k: 'skipped' }; }
       else { try { const r = await getSetPrices(s, cache); map = r.map; status[s.id] = { k: r.stale ? 'stale' : 'ok', src: r.src, ck: r.ck }; } catch (e) { console.warn(`Pricing failed for "${s.name}":`, e); sum.failed++; status[s.id] = { k: 'failed', err: (e && e.message) || 'unknown error' }; } }
       const v = valueSet(s, map);
-      sum.usd += v.usd; sum.copies += v.copies; sum.unique += v.unique; sum.unpriced += v.unpriced;
+      sum.usd += v.usd; sum.copies += v.copies; sum.unique += v.unique;
+      if (map && v.unique === 0 && v.unpriced > 0) sum.zero++; else if (map) sum.unpriced += v.unpriced;   // cards in sets with no data aren't 'unpriced', the whole set is just uncovered
       worth.done++; refreshWorthUI();
       if (map && worth.done < sets.length) await sleep(120);
     }

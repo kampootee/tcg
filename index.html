@@ -883,16 +883,23 @@ function parseCardNum(raw) {
   return m ? parseInt(m[0], 10) : 0;
 }
 
+function isSecretCard(set, card) {
+  const baseTotal = Number(set && set.manifestBase) || 0;
+  if (baseTotal <= 0) return false;
+  const numStr = String(card && card.number || '').trim();
+  const n = parseCardNum(numStr);
+  return n > baseTotal || (n === 0 && /^[A-Z]/i.test(numStr));
+}
+
 function getSetStats(set) {
   const cards = set.cards || [];
   const manifestTotal = Number(set.manifestTotal) || 0;
   const hasExplicitBase = Number(set.manifestBase) > 0;
   const baseTotal = hasExplicitBase ? Number(set.manifestBase) : (manifestTotal || cards.length || 0);
 
-  if (cards.length) {
-    const isSecret = c => hasExplicitBase && parseCardNum(c.number) > baseTotal;
-    const baseCards = cards.filter(c => !isSecret(c));
-    const secretCards = cards.filter(c => isSecret(c));
+if (cards.length) {
+    const baseCards = cards.filter(c => !isSecretCard(set, c));
+    const secretCards = cards.filter(c => isSecretCard(set, c));
     const ownedBase = baseCards.filter(isOwned).length;
     const ownedSecrets = secretCards.filter(isOwned).length;
     const totalBase = baseCards.length || baseTotal;
@@ -1121,7 +1128,7 @@ function renderSetCard(set) {
 function renderLibraryShelf(container) {
   const q = appData.searchQuery.toLowerCase().trim();
   const f = appData.filterStatus;
-  const isSecretInSet = (c, s) => Number(s.manifestBase) > 0 && parseCardNum(c.number) > Number(s.manifestBase);
+  const passes = (c, s) => f === 'all' || (f === 'need' && c.status === 'need') || (f === 'own' && isOwned(c)) || (f === 'dupe' && c.duplicates > 0) || (f === 'secret' && isSecretCard(s, c));const isSecretInSet = (c, s) => Number(s.manifestBase) > 0 && parseCardNum(c.number) > Number(s.manifestBase);
   const passes = (c, s) => f === 'all' || (f === 'need' && c.status === 'need') || (f === 'own' && isOwned(c)) || (f === 'dupe' && c.duplicates > 0) || (f === 'secret' && isSecretInSet(c, s));
   const setPasses = s => {
     const st = getSetStats(s);
@@ -1294,13 +1301,13 @@ function renderActiveSetView(container) {
   const baseTotal = hasExplicitBase ? Number(set.manifestBase) : (Number(set.manifestTotal) || 0);
   const isSecretCard = c => hasExplicitBase && parseCardNum(c.number) > baseTotal;
 
-  const cards = set.cards.filter(c => (!q || c._q.includes(q)) && (
+const cards = set.cards.filter(c => (!q || c._q.includes(q)) && (
     isBinder || 
     f === 'all' || 
     (f === 'need' && c.status === 'need') || 
     (f === 'own' && isOwned(c)) || 
     (f === 'dupe' && c.duplicates > 0) ||
-    (f === 'secret' && isSecretCard(c))
+    (f === 'secret' && isSecretCard(set, c))
   ));
 
   const st = getSetStats(set);
@@ -1336,14 +1343,11 @@ function renderActiveSetView(container) {
 
 function renderCardsTable(set, cards) {
   const hasType = set.cards.some(c => c.type), name = set.name;
-  const hasExplicitBase = Number(set.manifestBase) > 0;
-  const baseTotal = hasExplicitBase ? Number(set.manifestBase) : (Number(set.manifestTotal) || 0);
-  const isSecretCard = c => hasExplicitBase && parseCardNum(c.number) > baseTotal;
   const colCount = hasType ? 7 : 6;
 
   const mobile = cards.map((c, idx) => {
-    const isSec = isSecretCard(c);
-    const isFirstSecret = isSec && (idx === 0 ? false : !isSecretCard(cards[idx - 1]));
+    const isSec = isSecretCard(set, c);
+    const isFirstSecret = isSec && (idx === 0 ? false : !isSecretCard(set, cards[idx - 1]));
     const divider = isFirstSecret ? `<div class="h-0.5 rounded-full bg-gradient-to-r from-transparent via-amber-400/50 to-transparent my-3.5" aria-hidden="true"></div>` : '';
 
     const bgClass = isSec
@@ -1387,7 +1391,7 @@ function renderCardsTable(set, cards) {
 }
 
 function renderCardsSecrets(set, cards) {
-  const hasExplicitBase = Number(set.manifestBase) > 0;
+  const allSecrets = set.cards.filter(c => isSecretCard(set, c));
   const baseTotal = hasExplicitBase ? Number(set.manifestBase) : (Number(set.manifestTotal) || 0);
   const allSecrets = set.cards.filter(c => hasExplicitBase && parseCardNum(c.number) > baseTotal);
   const total = allSecrets.length;

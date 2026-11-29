@@ -389,7 +389,8 @@ function findDexEntry(index, text) {
    ========================================================== */
 /* PRICING START */
 const PRICING = {
-  tcgcsv: 'https://tcgcsv.com/tcgplayer/3',   // TCGplayer's own price-guide data (category 3 = Pokemon), refreshed daily
+  tcgcsv: 'https://tcgcsv.com/tcgplayer/3',   // TCGplayer price-guide mirror. OFF: browsers are blocked from reading it (CORS)
+  useTcgcsv: false,
   api: 'https://api.pokemontcg.io/v2/cards',
   apiKey: '',                 // optional free key from dev.pokemontcg.io (raises rate limits)
   currency: 'USD',            // display currency code
@@ -399,7 +400,7 @@ const PRICING = {
   resultKey: 'poke_vault_worth_v1',
   timeoutMs: 25000
 };
-const priceRun = { tcgcsvDown: false };
+const priceRun = { tcgcsvDown: !PRICING.useTcgcsv };
 const worth = { state: 'idle', done: 0, total: 0, usd: 0, copies: 0, unique: 0, unpriced: 0, skipped: 0, failed: 0, at: null, error: null };
 try { const last = JSON.parse(store.get(PRICING.resultKey) || 'null'); if (last && typeof last.usd === 'number') Object.assign(worth, last, { state: 'done' }); } catch (e) {}
 
@@ -448,12 +449,13 @@ function pickTcgdexPrices(pricing) {
   const tp = pricing && pricing.tcgplayer;
   if (!tp || (tp.unit && tp.unit !== 'USD')) return null;
   const val = o => o && typeof o === 'object' ? (Number.isFinite(o.marketPrice) ? o.marketPrice : Number.isFinite(o.midPrice) ? o.midPrice : null) : null;
-  const rev = val(tp.reverse);
-  let base = null;
+  let rev = null, base = null;
   for (const k of Object.keys(tp)) {
-    if (k === 'reverse' || k === 'updated' || k === 'unit') continue;
+    if (k === 'updated' || k === 'unit') continue;
     const v = val(tp[k]);
-    if (v != null && (base == null || v < base)) base = v;
+    if (v == null) continue;
+    if (/reverse/i.test(k)) rev = rev == null ? v : Math.min(rev, v);
+    else base = base == null ? v : Math.min(base, v);
   }
   return base == null && rev == null ? null : [base, rev];
 }
@@ -500,7 +502,7 @@ function findTcgcsvGroup(groups, set) {
   let hit = groups.find(g => g.name.includes(':') && codes.includes(prefix(g)));
   if (hit) return hit;
   const tail = g => priceNrm(g.name.includes(':') ? g.name.split(':').slice(1).join(':') : g.name);
-  const names = [set.name, String(set.name || '').split(/\s+-\s+|:/).pop()].map(priceNrm).filter(n => n.length >= 5);
+  const names = [set.name, String(set.name || '').split(/\s+-\s+|\s*[\u2014\u2013]\s*|:/).pop()].map(priceNrm).filter(n => n.length >= 5);
   hit = groups.find(g => names.includes(tail(g)));
   return hit || null;
 }
@@ -529,30 +531,44 @@ async function getSetPrices(set, cache) {
   const keys = (set.cards || []).filter(c => c.status !== 'need').map(c => cardKey(c.number));
   const fresh = e => e && Date.now() - e.t < PRICING.ttlMs;
   const dexKey = set.dexId ? `dex:${set.dexId}` : null, errs = [];
-  const save = (k, map) => { cache[k] = { t: Date.now(), v: map }; store.set(PRICING.cacheKey, JSON.stringify(cache)); };
+  const save = (k, map, src) => { cache[k] = { t: Date.now(), v: map, src }; store.set(PRICING.cacheKey, JSON.stringify(cache)); };
   const why = e => e && e.name === 'AbortError' ? 'request timed out' : (e && e.message) || 'unknown error';
+  // Source gave a set but no price for some owned cards (common for brand-new sets): ask TCGdex for just those.
+  const finish = async (map, src, ck) => {
+    const missing = keys.filter(k => !Array.isArray(map[k]));
+    if (!missing.length || src === 'TCGdex' || !dexKey) return { map, stale: false, src, ck };
+    try {
+      const extra = await fetchTcgdexPrices(set, missing), merged = { ...map };
+      missing.forEach(k => { merged[k] = Array.isArray(extra[k]) ? extra[k] : (k in merged ? merged[k] : extra[k]); });
+      const mk = `mix:${set.id}`, label = `${src} + TCGdex`;
+      save(mk, merged, label);
+      return { map: merged, stale: false, src: label, ck: mk };
+    } catch (e) { return { map, stale: false, src, ck }; }
+  };
+  const mix = cache[`mix:${set.id}`];
+  if (fresh(mix) && keys.every(k => k in mix.v)) return { map: mix.v, stale: false, src: mix.src || 'mixed', ck: `mix:${set.id}` };
 
   if (!priceRun.tcgcsvDown) {
     try {
       const groups = await tcgcsvGroups(cache), g = findTcgcsvGroup(groups, set);
       if (!g) throw new Error('no matching TCGplayer group');
       const ck = `tcgcsv:${g.id}`;
-      if (fresh(cache[ck])) return { map: cache[ck].v, stale: false, src: 'TCGplayer', ck };
+      if (fresh(cache[ck])) return finish(cache[ck].v, 'TCGplayer', ck);
       const map = await fetchTcgcsvPrices(g);
       if (!Object.keys(map).length) throw new Error('group had no numbered cards');
-      save(ck, map); return { map, stale: false, src: 'TCGplayer', ck };
+      save(ck, map); return finish(map, 'TCGplayer', ck);
     } catch (e) {
       errs.push(`tcgcsv: ${why(e)}`);
       if (/Failed to fetch|NetworkError|Load failed|HTTP 5|timed out|group list/i.test(why(e))) priceRun.tcgcsvDown = true;   // don't retry for every set
     }
   }
-  if (set.ptcg && fresh(cache[set.ptcg])) return { map: cache[set.ptcg].v, stale: false, src: 'pokemontcg.io', ck: set.ptcg };
+  if (set.ptcg && fresh(cache[set.ptcg])) return finish(cache[set.ptcg].v, 'pokemontcg.io', set.ptcg);
   if (dexKey && fresh(cache[dexKey]) && keys.every(k => k in cache[dexKey].v)) return { map: cache[dexKey].v, stale: false, src: 'TCGdex', ck: dexKey };
   if (set.ptcg) {
     try {
       const map = await fetchSetPrices(set.ptcg);
       if (!Object.keys(map).length) throw new Error('set not found');
-      save(set.ptcg, map); return { map, stale: false, src: 'pokemontcg.io', ck: set.ptcg };
+      save(set.ptcg, map); return finish(map, 'pokemontcg.io', set.ptcg);
     } catch (e) { errs.push(`pokemontcg.io: ${why(e)}`); }
   }
   if (dexKey) {
@@ -561,7 +577,7 @@ async function getSetPrices(set, cache) {
       const fetched = await fetchTcgdexPrices(set, keys);
       const map = { ...(h ? h.v : {}), ...fetched };
       if (!Object.keys(map).length) throw new Error('no cards returned');
-      save(dexKey, map); return { map, stale: false, src: 'TCGdex', ck: dexKey };
+      save(dexKey, map, 'TCGdex'); return { map, stale: false, src: 'TCGdex', ck: dexKey };
     } catch (e) { errs.push(`TCGdex: ${why(e)}`); }
   }
   const oldKey = [set.ptcg, dexKey].find(k => k && cache[k]);
@@ -658,7 +674,7 @@ function renderValueView(container) {
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div><div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Estimated collection value <span class="normal-case tracking-normal text-slate-500">\u00b7 beta</span></div>
         <div class="font-display text-3xl sm:text-4xl font-extrabold text-white tracking-tight">${money(w.usd)}</div>
-        <div class="text-[11px] text-slate-500 mt-1">TCGplayer market prices (via tcgcsv.com), ungraded. Owned cards \u00d7 (1 + duplicates). Updated ${esc(new Date(w.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</div></div>
+        <div class="text-[11px] text-slate-500 mt-1">TCGplayer market prices, ungraded. Owned cards \u00d7 (1 + duplicates). Updated ${esc(new Date(w.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</div></div>
         <div class="flex gap-2"><button data-action="worth-csv" class="${btn}">Download CSV</button><button data-action="calc-worth" class="${btn}">Recalculate</button></div>
       </div>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">
@@ -711,7 +727,7 @@ function worthTile() {
 async function calcWorth() {
   if (worth.state === 'loading') return;
   Object.assign(worth, { state: 'loading', done: 0, total: 0, error: null });
-  priceRun.tcgcsvDown = false;
+  priceRun.tcgcsvDown = !PRICING.useTcgcsv;
   refreshWorthUI();
   try {
     const p = preloadOwnedSets(); if (p) await p;
@@ -770,7 +786,8 @@ async function runPriceDebug() {
 
     // A. what this site knows
     log('\n=== A. Your site\u2019s record of the set ===');
-    const mine = appData.sets.filter(x => terms.some(t => { const n = nrm(t); return n && (nrm(x.name).includes(n) || (nrm(x.name).length > 3 && n.includes(nrm(x.name))) || stripZ(x.code) === stripZ(t) || nrm(x.tab) === n); })).slice(0, 4);
+    const score = x => terms.filter(t => { const n = nrm(t); return n && (nrm(x.name).includes(n) || (nrm(x.name).length > 3 && n.includes(nrm(x.name))) || stripZ(x.code) === stripZ(t) || nrm(x.tab) === n); }).length;
+    const mine = appData.sets.map(x => [x, score(x)]).filter(a => a[1]).sort((a, b) => b[1] - a[1]).map(a => a[0]).slice(0, 4);
     if (!mine.length) log('No set in your sheet matches those terms.');
     const cache = priceCache();
     mine.forEach(x => {
@@ -836,7 +853,7 @@ async function runPriceDebug() {
       const r = await pq(`Where does the API file the card "${sample.name}"?`, `cards?q=${encodeURIComponent(`name:"${sample.name}"`)}&orderBy=-set.releaseDate&pageSize=6&select=id,name,number,set`);
       if (r.json) log('  ' + ((r.json.data || []).map(x => `${x.id} \u2192 set ${x.set && x.set.id} "${x.set && x.set.name}" ${x.set && x.set.releaseDate}`).join('\n  ') || '(no results)'));
     }
-    log('\n=== D. tcgcsv.com (TCGplayer price guide data: the main source) ===');
+    log('\n=== D. tcgcsv.com (switched off in the site: browsers can\u2019t read it; shown for reference) ===');
     {
       const gu = `${PRICING.tcgcsv}/groups`; log(`GET ${gu}`); const gr = await probe(gu); log(res(gr));
       if (gr.json) {

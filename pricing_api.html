@@ -421,7 +421,7 @@ function pickVariantPrices(tcg) {
 async function fetchPriceJson(url) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), PRICING.timeoutMs);
   try {
-    const r = await fetch(url, { signal: ctl.signal, headers: PRICING.apiKey ? { 'X-Api-Key': PRICING.apiKey } : {} });
+    const r = await fetch(url, { signal: ctl.signal, headers: PRICING.apiKey && url.startsWith(PRICING.api.replace(/\/cards$/, '')) ? { 'X-Api-Key': PRICING.apiKey } : {} });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return await r.json();
   } finally { clearTimeout(t); }
@@ -440,19 +440,70 @@ async function fetchSetPrices(ptcgId) {
 }
 
 function priceCache() { try { return JSON.parse(store.get(PRICING.cacheKey) || '{}'); } catch (e) { return {}; } }
-async function getSetPrices(ptcgId, cache) {
-  const hit = cache[ptcgId];
-  if (hit && Date.now() - hit.t < PRICING.ttlMs) return { map: hit.v, stale: false };
-  try {
-    const map = await fetchSetPrices(ptcgId);
-    if (!Object.keys(map).length) throw new Error('set not found');
-    cache[ptcgId] = { t: Date.now(), v: map };
-    store.set(PRICING.cacheKey, JSON.stringify(cache));
-    return { map, stale: false };
-  } catch (e) {
-    if (hit) return { map: hit.v, stale: true };   // fall back to old prices rather than nothing
-    throw e;
+
+// TCGdex card pricing -> [basePrice, reverseHoloPrice] (USD only)
+function pickTcgdexPrices(pricing) {
+  const tp = pricing && pricing.tcgplayer;
+  if (!tp || (tp.unit && tp.unit !== 'USD')) return null;
+  const val = o => o && typeof o === 'object' ? (Number.isFinite(o.marketPrice) ? o.marketPrice : Number.isFinite(o.midPrice) ? o.midPrice : null) : null;
+  const rev = val(tp.reverse);
+  let base = null;
+  for (const k of Object.keys(tp)) {
+    if (k === 'reverse' || k === 'updated' || k === 'unit') continue;
+    const v = val(tp[k]);
+    if (v != null && (base == null || v < base)) base = v;
   }
+  return base == null && rev == null ? null : [base, rev];
+}
+
+// Fallback source: TCGdex has prices on each card, so only the cards you own are fetched.
+async function fetchTcgdexPrices(set, keys) {
+  const list = await fetchPriceJson(`${TCGDEX}/en/sets/${encodeURIComponent(set.dexId)}`);
+  const idByKey = {};
+  ((list && list.cards) || []).forEach(c => { idByKey[cardKey(c.localId)] = c.id; });
+  const map = {}, queue = [...new Set(keys)];
+  let hardErrors = 0, lastErr = '';
+  const worker = async () => {
+    while (queue.length) {
+      const k = queue.shift(), id = idByKey[k];
+      if (!id) { map[k] = false; continue; }                    // number not in TCGdex's listing for this set
+      try { const card = await fetchPriceJson(`${TCGDEX}/en/cards/${encodeURIComponent(id)}`); map[k] = pickTcgdexPrices(card && card.pricing); }
+      catch (e) { if (!/HTTP 404/.test(e.message)) { hardErrors++; lastErr = e.name === 'AbortError' ? 'request timed out' : e.message; } else map[k] = null; }
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  if (hardErrors && !Object.values(map).some(v => Array.isArray(v))) throw new Error(lastErr);
+  return map;
+}
+
+async function getSetPrices(set, cache) {
+  const keys = (set.cards || []).filter(c => c.status !== 'need').map(c => cardKey(c.number));
+  const fresh = e => e && Date.now() - e.t < PRICING.ttlMs;
+  const dexKey = set.dexId ? `dex:${set.dexId}` : null, errs = [];
+  const save = (k, map) => { cache[k] = { t: Date.now(), v: map }; store.set(PRICING.cacheKey, JSON.stringify(cache)); };
+  const why = e => e && e.name === 'AbortError' ? 'request timed out' : (e && e.message) || 'unknown error';
+  if (set.ptcg && fresh(cache[set.ptcg])) return { map: cache[set.ptcg].v, stale: false, src: 'pokemontcg.io' };
+  if (dexKey && fresh(cache[dexKey]) && keys.every(k => k in cache[dexKey].v)) return { map: cache[dexKey].v, stale: false, src: 'TCGdex' };
+  if (set.ptcg) {
+    try {
+      const map = await fetchSetPrices(set.ptcg);
+      if (!Object.keys(map).length) throw new Error('set not found');
+      save(set.ptcg, map); return { map, stale: false, src: 'pokemontcg.io' };
+    } catch (e) { errs.push(`pokemontcg.io: ${why(e)}`); }
+  }
+  if (dexKey) {
+    const h = cache[dexKey];
+    if (fresh(h) && keys.every(k => k in h.v)) return { map: h.v, stale: false, src: 'TCGdex' };
+    try {
+      const fetched = await fetchTcgdexPrices(set, keys);
+      const map = { ...(h ? h.v : {}), ...fetched };
+      if (!Object.keys(map).length) throw new Error('no cards returned');
+      save(dexKey, map); return { map, stale: false, src: 'TCGdex' };
+    } catch (e) { errs.push(`TCGdex: ${why(e)}`); }
+  }
+  const old = (set.ptcg && cache[set.ptcg]) || (dexKey && cache[dexKey]);
+  if (old) return { map: old.v, stale: true, src: cache[set.ptcg] ? 'pokemontcg.io' : 'TCGdex' };
+  throw new Error(errs.join('; ') || 'no price source for this set');
 }
 
 // owned unique cards x (1 + duplicates), priced from `map` (null map = set can't be priced)
@@ -466,7 +517,7 @@ function valueSet(set, map, withRows) {
     const price = pr ? (c.isRev && pr[1] != null ? pr[1] : (pr[0] != null ? pr[0] : pr[1])) : null;
     if (price == null) {
       out.unpriced++;
-      if (withRows) out.rows.push({ c, copies, price: null, reason: !map ? 'Set not priced' : (key in map ? 'No TCGplayer price listed' : 'Card number not found in price data') });
+      if (withRows) out.rows.push({ c, copies, price: null, reason: !map ? 'Set not priced' : (key in map && map[key] !== false ? 'No TCGplayer price listed' : 'Card number not found in price data') });
       return;
     }
     out.usd += price * copies; out.copies += copies; out.unique++;
@@ -483,7 +534,7 @@ function debugPanel() {
   return `<details class="rounded-xl bg-slate-900/80 border border-slate-800" ${d.lines.length || d.running ? 'open' : ''}>
     <summary class="px-3 py-2.5 cursor-pointer text-xs font-semibold text-slate-300 hover:text-white select-none">Debug: price lookup diagnostics</summary>
     <div class="p-3 pt-1 space-y-2">
-      <label for="worthDebugTerms" class="text-[11px] text-slate-400 block">Search terms (comma separated). Checks how your site, TCGdex and pokemontcg.io each know these sets.</label>
+      <label for="worthDebugTerms" class="text-[11px] text-slate-400 block">Search terms (comma separated). Add a card number such as 018 to test that card\u2019s price. Checks how your site, TCGdex and pokemontcg.io each know these sets.</label>
       <div class="flex gap-2">
         <input id="worthDebugTerms" value="${esc(d.terms)}" class="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-poke-yellow/60">
         <button data-action="debug-run" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition" ${d.running ? 'disabled' : ''}>${d.running ? 'Running\u2026' : 'Run'}</button>
@@ -498,13 +549,14 @@ function debugPanel() {
 function worthDetail() {
   const cache = priceCache(), status = worth.status || {};
   return appData.sets.filter(s => isVisible(s) && (s.cards || []).length).map(s => {
-    const hit = s.ptcg && !s.isJapanese ? cache[s.ptcg] : null, map = hit ? hit.v : null, st = status[s.id] || {};
+    const st = status[s.id] || {}, dk = s.dexId ? 'dex:' + s.dexId : null, order = st.src === 'TCGdex' ? [dk, s.ptcg] : [s.ptcg, dk];
+    const hit = s.isJapanese ? null : order.map(k => k && cache[k]).find(Boolean) || null, map = hit ? hit.v : null;
     let state, note = '';
     if (map) { state = st.k === 'stale' ? 'stale' : 'ok'; if (state === 'stale') note = 'Price service didn\u2019t respond, so older cached prices were used.'; }
     else if (s.isJapanese) { state = 'skipped'; note = 'Japanese sets aren\u2019t covered by the price service yet, so none of these cards are priced.'; }
-    else if (!s.ptcg) { state = 'skipped'; note = 'This set couldn\u2019t be matched to the price service, so none of these cards are priced.'; }
-    else { state = 'failed'; const why = st.err === 'set not found' ? `it has no cards for set id \u201c${s.ptcg}\u201d (very new sets can take a while to appear)` : (st.err ? `error: ${st.err}` : 'no reason recorded'); note = `The price service didn\u2019t return data for this set (${why}). Recalculating retries only the failed sets.`; }
-    return { set: s, state, note, ...valueSet(s, map, true) };
+    else if (!s.ptcg && !s.dexId) { state = 'skipped'; note = 'This set couldn\u2019t be matched to the price service, so none of these cards are priced.'; }
+    else { state = 'failed'; note = `Neither price source returned data for this set (${st.err || 'no reason recorded'}). Recalculating retries only the failed sets.`; }
+    return { set: s, state, note, src: st.src, ...valueSet(s, map, true) };
   }).filter(d => d.rows.length).sort((a, b) => b.usd - a.usd || a.set.name.localeCompare(b.set.name));
 }
 
@@ -523,7 +575,7 @@ function renderValueView(container) {
   const money = n => fmtMoney(n);
   const setHtml = d => {
     const rows = (worthUi.filter === 'issues' ? d.rows.filter(r => r.price == null) : d.rows).slice().sort((a, b) => (a.price == null) - (b.price == null) || (b.price * b.copies || 0) - (a.price * a.copies || 0));
-    const badge = d.state === 'ok' ? '' : `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold ${d.state === 'stale' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'bg-red-500/15 text-red-300 border border-red-500/30'}">${d.state === 'stale' ? 'Old prices' : 'Not priced'}</span>`;
+    const badge = d.state === 'ok' ? (d.src === 'TCGdex' ? '<span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700" title="pokemontcg.io had nothing for this set, so TCGdex prices were used">via TCGdex</span>' : '') : `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold ${d.state === 'stale' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'bg-red-500/15 text-red-300 border border-red-500/30'}">${d.state === 'stale' ? 'Old prices' : 'Not priced'}</span>`;
     const tr = r => `<tr class="border-t border-slate-800/80 ${r.price == null ? 'bg-amber-500/5' : ''}"><td class="py-1.5 pr-2 text-slate-400 tabular-nums">${esc(pad(r.c.number))}</td><td class="py-1.5 pr-2"><button ${inspectAttrs(d.set.name, r.c)} class="text-left text-slate-100 hover:text-poke-yellow transition">${esc(r.c.name)}</button>${r.rev ? ' <span class="text-[10px] text-sky-300">reverse</span>' : ''}</td><td class="py-1.5 pr-2 text-right tabular-nums text-slate-300">\u00d7${r.copies}</td>${r.price == null ? `<td colspan="2" class="py-1.5 text-right text-amber-300">${esc(r.reason)}</td>` : `<td class="py-1.5 pr-2 text-right tabular-nums text-slate-300">${money(r.price)}</td><td class="py-1.5 text-right tabular-nums font-semibold text-white">${money(r.price * r.copies)}</td>`}</tr>`;
     return `<details class="rounded-xl bg-slate-900/80 border border-slate-800 overflow-hidden" ${worthUi.filter === 'issues' ? 'open' : ''}>
       <summary class="flex items-center gap-2 px-3 py-2.5 cursor-pointer hover:bg-slate-900 select-none">
@@ -605,8 +657,8 @@ async function calcWorth() {
     refreshWorthUI();
     for (const s of sets) {
       let map = null;
-      if (!s.ptcg || s.isJapanese) { sum.skipped++; status[s.id] = { k: 'skipped' }; }
-      else { try { const r = await getSetPrices(s.ptcg, cache); map = r.map; status[s.id] = { k: r.stale ? 'stale' : 'ok' }; } catch (e) { console.warn(`Pricing failed for "${s.name}":`, e); sum.failed++; status[s.id] = { k: 'failed', err: e && e.name === 'AbortError' ? 'request timed out' : (e && e.message) || 'unknown error' }; } }
+      if (s.isJapanese || (!s.ptcg && !s.dexId)) { sum.skipped++; status[s.id] = { k: 'skipped' }; }
+      else { try { const r = await getSetPrices(s, cache); map = r.map; status[s.id] = { k: r.stale ? 'stale' : 'ok', src: r.src }; } catch (e) { console.warn(`Pricing failed for "${s.name}":`, e); sum.failed++; status[s.id] = { k: 'failed', err: (e && e.message) || 'unknown error' }; } }
       const v = valueSet(s, map);
       sum.usd += v.usd; sum.copies += v.copies; sum.unique += v.unique; sum.unpriced += v.unpriced;
       worth.done++; refreshWorthUI();
@@ -678,13 +730,16 @@ async function runPriceDebug() {
     if (dexId) {
       const u = `${TCGDEX}/en/sets/${encodeURIComponent(dexId)}`; log(`GET ${u}`); const r = await probe(u); log(res(r));
       if (r.json) { tcgdexCards = r.json.cards || []; log(`  name="${r.json.name}" id=${r.json.id} release=${r.json.releaseDate} cards listed=${tcgdexCards.length} official=${short(r.json.cardCount || '')}`); verdict.push(`TCGdex set id for this set: ${r.json.id}`); }
-      const owned = ((mine[0] || {}).cards || []).filter(c => c.status !== 'need');
-      const want = owned[0] && tcgdexCards.find(c => cardKey(c.localId) === cardKey(owned[0].number));
-      const cid = (want || tcgdexCards.find(c => cardKey(c.localId) === '1') || tcgdexCards[0] || {}).id;
-      if (cid) {
-        const cu = `${TCGDEX}/en/cards/${encodeURIComponent(cid)}`; log(`GET ${cu}`); const cr = await probe(cu); log(res(cr));
-        if (cr.json) { const pr = cr.json.pricing; log(`  card="${cr.json.name}" pricing present: ${!!pr}`, pr ? `\n  pricing: ${short(pr, 500)}` : ''); verdict.push(`TCGdex has pricing data for ${cid}: ${pr ? 'YES' : 'NO'}`); }
-      } else log('No card id available to test TCGdex pricing.');
+      const mineCards = (mine[0] || {}).cards || [], owned = mineCards.filter(c => c.status !== 'need');
+      const wantKeys = [...new Set([...terms.filter(t => /^\d{1,3}$/.test(t)).map(t => cardKey(t)), ...(owned[0] ? [cardKey(owned[0].number)] : [])])];
+      if (!wantKeys.length) wantKeys.push('1');
+      for (const k of wantKeys) {
+        const mc = mineCards.find(c => cardKey(c.number) === k), row = tcgdexCards.find(c => cardKey(c.localId) === k);
+        log(`\nCard #${k}${mc ? ` in your sheet: "${mc.name}" status=${mc.status} duplicates=${mc.duplicates} isRev=${!!mc.isRev}` : ' (not in your sheet)'}`);
+        if (!row) { log(`  TCGdex\u2019s listing for ${dexId} has no card numbered ${k}`); verdict.push(`#${k}: not in TCGdex listing`); continue; }
+        const cu = `${TCGDEX}/en/cards/${encodeURIComponent(row.id)}`; log(`GET ${cu}`); const cr = await probe(cu); log(res(cr));
+        if (cr.json) { const pr = cr.json.pricing, pick = pickTcgdexPrices(pr); log(`  TCGdex name="${cr.json.name}" pricing present: ${!!pr}`, pr ? `\n  pricing: ${short(pr, 600)}` : '', `\n  site would use: ${pick ? `base=${pick[0]} reverse=${pick[1]} (USD)` : 'NOTHING (no USD TCGplayer price)'}`); verdict.push(`#${k} ${cr.json.name}: ${pick ? `priced via TCGdex (${pick[0] ?? pick[1]})` : 'no TCGplayer USD price on TCGdex'}`); }
+      }
     } else log('No TCGdex set id found, so no TCGdex set/card probes.');
 
     // C. pokemontcg.io

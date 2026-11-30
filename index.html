@@ -1395,7 +1395,10 @@ function parseSheetCsv(tabName, csvText, meta = {}) {
     const isHeaderColA = /^(#|num|no|card|number|id|code|pokedex|dex)$/i.test(colA);
     const isCardId = /^[\d]+[a-z0-9_-]*$/i.test(colA) || /^[a-z0-9#-]+$/i.test(colA);
 
-    if (colB && !isHeaderName && (isCardId || !isHeaderColA)) {
+    // A header bar above the cards: a row repeating the set code/name, or starting with a label word (Owned, Total...).
+    const isBarRow = cleanKey(colA) === cleanKey(tabName) || (!!meta.name && cleanKey(colB) === cleanKey(meta.name) && !/^\d/.test(colA)) || (!/^\d/.test(colA) && /^(owned|total|completion|progress|cards?|set|have|need|missing|wanted|dupes?|duplicates|rarity|type|status|notes?|image)\b/i.test(colA));
+
+    if (colB && !isHeaderName && !isBarRow && (isCardId || !isHeaderColA)) {
       start = i;
       break;
     }

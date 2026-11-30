@@ -20,10 +20,22 @@
 <script>
   var PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 350"><rect width="250" height="350" rx="14" fill="#0f172a" stroke="#334155" stroke-width="4"/><circle cx="125" cy="175" r="38" fill="none" stroke="#475569" stroke-width="6"/><path d="M87 175h76" stroke="#475569" stroke-width="6"/><circle cx="125" cy="175" r="12" fill="#0f172a" stroke="#475569" stroke-width="6"/></svg>');
   window.imgOk = window.imgOk || {};
-  window.rememberImg = function (img) { if (img.dataset.first && img.src && img.src.indexOf('data:') !== 0) window.imgOk[img.dataset.first] = img.src; };
+  // Sets that turned out to have no /small or /medium images (remembered for a week so we go straight to /large next time).
+  window.noSmall = (function () { try { var m = JSON.parse(localStorage.getItem('poke_vault_nosmall_v1') || '{}'), now = Date.now(), out = {}; Object.keys(m).forEach(function (k) { if (now - m[k] < 7 * 864e5) out[k] = m[k]; }); return out; } catch (e) { return {}; } })();
+  var SCRYDEX_SMALL = /\/pokemon\/([^\/]+)\/(small|medium)$/, SCRYDEX_LARGE = /\/pokemon\/([^\/]+)\/large$/;
+  window.rememberImg = function (img) {
+    if (img.dataset.first && img.src && img.src.indexOf('data:') !== 0) window.imgOk[img.dataset.first] = img.src;
+    var f = img.dataset.failedSmall, m = img.src && img.src.match(SCRYDEX_LARGE);
+    if (f && m && m[1] === f) {   // the small one failed but the large one for the same card worked: this set has no small images
+      window.noSmall[f.replace(/-[^-]+$/, '')] = Date.now();
+      try { localStorage.setItem('poke_vault_nosmall_v1', JSON.stringify(window.noSmall)); } catch (e) {}
+      delete img.dataset.failedSmall;
+    }
+  };
   window.handleImgFallback = function (img) {
     var list = (img.dataset.srcs || '').split('|').filter(Boolean);
     var step = Number(img.dataset.step || 0);
+    var fm = img.src && img.src.match(SCRYDEX_SMALL); if (fm) img.dataset.failedSmall = fm[1];
     if (step < list.length) {
       img.dataset.step = step + 1;
       img.src = list[step];
@@ -281,7 +293,9 @@ const CONFIG = {
   storageKey: 'poke_vault_config_v5',
   gridArtPosition: '50% 12%',
   loadAllForSought: false,
-  cacheKey: 'poke_vault_cache_v6'
+  cacheKey: 'poke_vault_cache_v6',
+  thumbSize: 'small',    // list/table rows and search results: 'small' | 'medium' | 'large'
+  tileSize: 'medium'     // set covers, binder, secrets and hunt grids (falls back to large when a size is missing)
 };
 
 const $ = id => document.getElementById(id);
@@ -1061,7 +1075,7 @@ const scrydexId = set => {
   return base ? (set.isJapanese ? `${base}_ja` : base) : '';
 };
 
-function getCardImageSources(set, card) {
+function getCardImageSources(set, card, size = CONFIG.thumbSize) {
   const activeSet = set || {};
   const setCode = activeSet.code || activeSet.tab || '';
   const isJp = activeSet.lang === 'JP' || activeSet.isJapanese || /^jp/i.test(setCode);
@@ -1086,9 +1100,10 @@ function getCardImageSources(set, card) {
   if (card && card.imageUrl) chain.push(card.imageUrl);
 
   if (scrydexSlug) {
+    // Try the requested size first, then /large for the same card, so sets without smaller images still show.
+    const sizes = size === 'large' || (window.noSmall && window.noSmall[scrydexSlug]) ? ['large'] : [size, 'large'];
     for (const n of nums) {
-      chain.push(`https://images.scrydex.com/pokemon/${scrydexSlug}-${n}/large`);
-      chain.push(`https://images.scrydex.com/pokemon/${scrydexSlug}-${p3(n)}/large`);
+      for (const v of [n, p3(n)]) for (const sz of sizes) chain.push(`https://images.scrydex.com/pokemon/${scrydexSlug}-${v}/${sz}`);
     }
   }
 
@@ -1109,12 +1124,12 @@ function getSetCoverImageSources(set) {
   const cards = set.cards || [];
   if (set.coverCard) {
     const pinned = cards.find(c => cardKey(c.number) === cardKey(set.coverCard)) || { number: set.coverCard, name: set.name };
-    const art = getCardImageSources(set, pinned);
+    const art = getCardImageSources(set, pinned, CONFIG.tileSize);
     if (art.length) return art;
   }
   const owned = cards.filter(isOwned), pool = owned.length ? owned : cards;
   const best = cards.find(c => /\bcover\b/i.test(c.notes)) || pool.reduce((b, c) => !b || rarityRank(c.rarity) > rarityRank(b.rarity) ? c : b, null);
-  const art = best ? getCardImageSources(set, best) : [];
+  const art = best ? getCardImageSources(set, best, CONFIG.tileSize) : [];
   if (art.length) return art;
   const code = artKey(set);
   if (set.isJapanese && code) return [`${LIMITLESS_ICON}/${code}.png`, `${LIMITLESS_ICON}/${code.toLowerCase()}.png`];
@@ -1127,7 +1142,7 @@ const imgSrcAttrs = srcs => {
   const known = window.imgOk[list[0]];
   return `src="${esc(known || list[0])}" data-first="${esc(list[0])}" data-srcs="${esc(known ? '' : list.slice(1).join('|'))}" referrerpolicy="no-referrer" onload="rememberImg(this)" onerror="handleImgFallback(this)"`;
 };
-const imgTag = (set, card, cls) => `<img ${imgSrcAttrs(getCardImageSources(set, card))} alt="${esc(card.name)}" loading="lazy" decoding="async" class="${cls}">`;
+const imgTag = (set, card, cls, size = CONFIG.thumbSize) => `<img ${imgSrcAttrs(getCardImageSources(set, card, size))} alt="${esc(card.name)}" loading="lazy" decoding="async" class="${cls}">`;
 
 /* ==========================================================
    SHEET SYNC
@@ -1777,7 +1792,7 @@ function renderLibraryShelf(container) {
       ? `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
           ${wantedCards.map(({set,card}) => `<article class="rounded-xl overflow-hidden bg-slate-900 border border-slate-800 hover:border-amber-500/50 transition">
             <button ${inspectAttrs(set.name,card)} class="block w-full p-2 text-left">
-              <div class="aspect-[2.5/3.4] rounded-lg overflow-hidden bg-slate-950 mb-2">${imgTag(set,card,'w-full h-full object-contain')}</div>
+              <div class="aspect-[2.5/3.4] rounded-lg overflow-hidden bg-slate-950 mb-2">${imgTag(set,card,'w-full h-full object-contain',CONFIG.tileSize)}</div>
               <div class="text-xs font-semibold text-white truncate" title="${esc(card.name)}">${esc(card.name)}</div>
               <div class="text-[11px] text-slate-400 mt-0.5">#${esc(pad(card.number))}</div>
             </button>
@@ -2008,7 +2023,7 @@ function renderCardsSecrets(set, cards) {
       : 'absolute inset-0 w-full h-full object-contain p-1 opacity-30 grayscale contrast-125 group-hover/secret:opacity-70 transition-opacity duration-200';
     return `<div class="group/secret flex flex-col gap-2">
       <div ${inspectAttrs(set.name, c)} class="holo-sheen relative aspect-[2.5/3.5] rounded-xl border-2 ${frame} overflow-hidden cursor-pointer transition-all duration-200">
-        <img ${imgSrcAttrs(getCardImageSources(set, c))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="${imgCls}">
+        <img ${imgSrcAttrs(getCardImageSources(set, c, CONFIG.tileSize))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="${imgCls}">
         <span class="absolute top-1.5 left-1.5 z-10 font-mono text-[10px] sm:text-xs font-bold px-1.5 py-0.5 rounded bg-slate-950/85 border border-slate-800 ${owned ? 'text-amber-300' : 'text-slate-400'} pointer-events-none">#${esc(pad(c.number))}</span>
       </div>
       <div class="px-0.5 text-center min-w-0">
@@ -2029,7 +2044,7 @@ function renderCardsGrid(set, cards) {
   return `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-4">${cards.map(c => {
     const num = pad(c.number);
     return `<div ${inspectAttrs(set.name, c)} class="holo-sheen group/card relative flex flex-col justify-between p-2 sm:p-2.5 rounded-xl border transition-all aspect-[2.5/3.5] overflow-hidden cursor-pointer ${c.status === 'need' ? 'bg-slate-900/60 border-slate-800/80 hover:border-slate-700 hover:shadow-md' : 'bg-slate-900/80 border-slate-800 hover:border-poke-yellow/60 hover:shadow-lg'}">
-      <img ${imgSrcAttrs(getCardImageSources(set, c))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="absolute inset-0 w-full h-full object-contain p-0.5 sm:p-1">
+      <img ${imgSrcAttrs(getCardImageSources(set, c, CONFIG.tileSize))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="absolute inset-0 w-full h-full object-contain p-0.5 sm:p-1">
       <div class="relative z-10 flex items-center justify-between gap-1 pointer-events-none">
         <span class="font-mono text-[10px] sm:text-xs font-bold px-1.5 py-0.5 rounded bg-slate-950/85 border border-slate-800 text-slate-300">#${esc(num)}</span>
         <div class="flex items-center gap-1 flex-wrap justify-end">${dupeBadge(c) || ''}</div>
@@ -2064,7 +2079,7 @@ function renderCardsBinder(set, cards) {
 
           if (!owned) {
             return `<div ${inspectAttrs(set.name, c)} class="group/pocket relative flex flex-col justify-between p-1 sm:p-2 rounded-lg sm:rounded-xl border border-dashed border-slate-800/80 bg-slate-950/40 hover:border-amber-500/50 hover:bg-slate-950/70 transition-all duration-200 cursor-pointer overflow-hidden aspect-[2.5/3.5]">
-              <img ${imgSrcAttrs(getCardImageSources(set, c))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="absolute inset-0 w-full h-full object-contain p-0.5 sm:p-1 opacity-25 grayscale contrast-125 group-hover/pocket:opacity-75 transition-opacity duration-200">
+              <img ${imgSrcAttrs(getCardImageSources(set, c, CONFIG.tileSize))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="absolute inset-0 w-full h-full object-contain p-0.5 sm:p-1 opacity-25 grayscale contrast-125 group-hover/pocket:opacity-75 transition-opacity duration-200">
               <div class="relative z-10 flex items-center justify-between gap-1 pointer-events-none">
                 <span class="font-mono text-[8px] sm:text-[10px] font-bold px-1 py-0.5 sm:px-1.5 rounded bg-slate-950/90 border border-slate-800/80 text-slate-500 group-hover/pocket:text-amber-300 transition-colors">#${esc(num)}</span>
                 <span class="text-[7px] sm:text-[9px] font-bold uppercase tracking-wider px-1 sm:px-1.5 py-0.5 rounded bg-slate-950/90 border border-amber-500/20 text-amber-400/80 scale-90 sm:scale-100 origin-top-right">Need</span>
@@ -2077,7 +2092,7 @@ function renderCardsBinder(set, cards) {
             : 'border-slate-800/90 hover:border-poke-yellow/70 hover:shadow-xl hover:shadow-poke-yellow/10';
 
           return `<div ${inspectAttrs(set.name, c)} class="holo-sheen group/pocket relative flex flex-col justify-between p-1 sm:p-2 rounded-lg sm:rounded-xl border ${revBorder} bg-slate-900/90 transition-all duration-200 cursor-pointer overflow-hidden aspect-[2.5/3.5]">
-            <img ${imgSrcAttrs(getCardImageSources(set, c))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="absolute inset-0 w-full h-full object-contain p-0.5 sm:p-1">
+            <img ${imgSrcAttrs(getCardImageSources(set, c, CONFIG.tileSize))} alt="${esc(c.name)}" loading="lazy" decoding="async" class="absolute inset-0 w-full h-full object-contain p-0.5 sm:p-1">
             ${c.isRev ? '<div class="rev-holo-glow"></div>' : ''}
             <div class="relative z-20 flex items-center justify-between gap-1 pointer-events-none">
               <div class="flex items-center gap-1">
@@ -2171,7 +2186,7 @@ let lastFocus = null;
 function showCardInspector(setName, num, name) {
   const set = resolveSet(setName);
   const detailCard0 = (set.cards || []).find(c => cardKey(c.number) === cardKey(num) && c.name === name) || (set.cards || []).find(c => cardKey(c.number) === cardKey(num)) || { number: num, name };
-  const chain = [...new Set(getCardImageSources(set, detailCard0))];
+  const chain = [...new Set(getCardImageSources(set, detailCard0, 'large'))];
   const box = $('globalCardInspector'), bd = $('cardInspectorBackdrop'), img = $('inspectorCardImg'), loading = $('inspectorLoading');
   lastFocus = document.activeElement;
   $('inspectorCardName').textContent = name; $('inspectorCardNum').textContent = `#${pad(num)}`; $('inspectorSetName').textContent = setName;

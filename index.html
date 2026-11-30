@@ -1161,14 +1161,16 @@ let manifestProblems = [];
 function rowsToManifest(rows) {
   if (!rows.length) return null;
 
-  const rawN1 = rows[0] && rows[0][13] !== undefined ? String(rows[0][13]).replace(/[,]/g, '').trim() : '';
-  const n1Val = parseFloat(rawN1);
-  if (!isNaN(n1Val)) {
-    appData.totalWanted = n1Val;
-    appData.cfg.totalWanted = n1Val;
+  // Total wanted: first number in column N of the top 3 rows, so a title row above the header doesn't break it.
+  for (let i = 0; i < Math.min(3, rows.length); i++) {
+    const v = parseFloat(String((rows[i] && rows[i][13]) ?? '').replace(/[,]/g, '').trim());
+    if (!isNaN(v)) { appData.totalWanted = v; appData.cfg.totalWanted = v; break; }
   }
 
-  const start = /^(code|id|tab|set|set code|tab name|name)$/i.test((rows[0][0] || '').trim()) ? 1 : 0;
+  // Data starts after the header row, wherever it sits in the top 3 rows.
+  const headerRe = /^(code|id|tab|set|set code|tab name|name)$/i;
+  let start = 0;
+  for (let i = 0; i < Math.min(3, rows.length); i++) { if (headerRe.test(((rows[i] && rows[i][0]) || '').trim())) { start = i + 1; break; } }
   const manifest = [];
   for (let i = start; i < rows.length; i++) {
     const r = rows[i];

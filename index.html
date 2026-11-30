@@ -76,6 +76,23 @@
       inset 0 0 16px 3px rgba(251, 191, 36, 0.55),
       inset 0 0 4px 1px rgba(255, 203, 5, 0.85);
   }
+  /* Card inspector: sized to the window, with a 3D tilt + glare that follows the pointer */
+  .inspector-panel { width: min(92vw, calc((100vh - 210px) * 0.714 + 24px), 560px); width: min(92vw, calc((100dvh - 210px) * 0.714 + 24px), 560px); }
+  .inspector-stage { perspective: 900px; }
+  .inspector-card { transform: rotateX(var(--tiltX, 0deg)) rotateY(var(--tiltY, 0deg)); transition: transform .55s cubic-bezier(.2,.8,.2,1), box-shadow .55s; will-change: transform; touch-action: none; cursor: grab; box-shadow: 0 14px 34px -14px rgba(0,0,0,.7); }
+  .inspector-card.is-tilting { transition: transform .07s linear, box-shadow .2s; box-shadow: calc(var(--tiltY, 0deg) * -1.2) calc(var(--tiltX, 0deg) * 1.2) 38px -10px rgba(0,0,0,.75); cursor: grabbing; }
+  .inspector-glare { position: absolute; inset: 0; border-radius: inherit; opacity: 0; transition: opacity .35s; pointer-events: none; z-index: 5;
+    background: radial-gradient(circle at var(--gx, 50%) var(--gy, 50%), rgba(255,255,255,.5), rgba(255,255,255,.12) 30%, transparent 58%); mix-blend-mode: soft-light; }
+  .inspector-glare::after { content: ''; position: absolute; inset: 0; opacity: 0; transition: opacity .35s; mix-blend-mode: color-dodge;
+    background: linear-gradient(115deg, transparent 18%, rgba(255,0,150,.4) 34%, rgba(255,225,0,.4) 44%, rgba(0,255,200,.4) 54%, rgba(90,120,255,.4) 64%, transparent 80%);
+    background-size: 260% 260%; background-position: var(--hx, 50%) var(--hy, 50%); }
+  .inspector-card.is-active .inspector-glare { opacity: 1; }
+  .inspector-card.is-foil.is-active .inspector-glare::after { opacity: .5; }
+  @media (max-height: 520px) {
+    .inspector-panel { width: min(92vw, calc((100vh - 80px) * 0.714 + 24px), 560px); width: min(92vw, calc((100dvh - 80px) * 0.714 + 24px), 560px); }
+    #inspectorSetMeta, #inspectorCardDetails, #inspectorHint { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { .inspector-card { transform: none !important; } .inspector-glare, .inspector-glare::after { display: none; } }
   @media (prefers-reduced-motion: reduce) {
     *:not(.animate-spin) { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
   }
@@ -227,23 +244,26 @@
   <p id="tooltipNoteBody" class="font-medium text-amber-100 text-xs leading-relaxed break-words"></p>
 </div>
 
-<div id="cardInspectorBackdrop" data-action="close-inspector" class="fixed inset-0 z-[99998] bg-black/75 backdrop-blur-sm hidden transition-opacity duration-200 opacity-0"></div>
-<div id="globalCardInspector" role="dialog" aria-modal="true" aria-label="Card preview" class="fixed hidden z-[99999] w-[240px] sm:w-[272px] max-w-[calc(100vw-32px)] rounded-2xl p-2 bg-slate-900/95 border border-slate-700/80 shadow-2xl backdrop-blur-md transition-all duration-200 opacity-0 transform scale-95">
-  <button type="button" data-action="close-inspector" aria-label="Close preview" class="absolute -top-3 -right-3 z-20 w-8 h-8 rounded-full bg-slate-800 hover:bg-poke-red text-white flex items-center justify-center border border-slate-600 shadow-lg transition"><i data-lucide="x" class="w-4 h-4"></i></button>
-  <div data-action="close-inspector" class="relative w-full aspect-[2.5/3.5] rounded-xl overflow-hidden bg-slate-950 shadow-inner cursor-pointer">
-    <img id="inspectorCardImg" src="" alt="Card artwork" referrerpolicy="no-referrer" class="w-full h-full object-contain">
-    <div id="inspectorLoading" class="absolute inset-0 flex items-center justify-center bg-slate-900/80 text-slate-400 text-xs gap-1.5"><i data-lucide="loader" class="w-4 h-4 animate-spin text-poke-yellow"></i> Loading Art...</div>
+<div id="cardInspectorBackdrop" data-action="close-inspector" class="fixed inset-0 z-[99998] bg-black/80 backdrop-blur-sm hidden transition-opacity duration-200 opacity-0"></div>
+<div id="globalCardInspector" role="dialog" aria-modal="true" aria-label="Card preview" class="inspector-panel fixed hidden z-[99999] left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl p-2 sm:p-3 bg-slate-900/95 border border-slate-700/80 shadow-2xl backdrop-blur-md transition-all duration-200 opacity-0 scale-95">
+  <button type="button" data-action="close-inspector" aria-label="Close preview" class="absolute -top-3 -right-3 z-20 w-9 h-9 rounded-full bg-slate-800 hover:bg-poke-red text-white flex items-center justify-center border border-slate-600 shadow-lg transition"><i data-lucide="x" class="w-4 h-4"></i></button>
+  <div class="inspector-stage">
+    <div id="inspectorCard" class="inspector-card relative w-full aspect-[2.5/3.5] rounded-xl overflow-hidden bg-slate-950">
+      <img id="inspectorCardImg" src="" alt="Card artwork" referrerpolicy="no-referrer" draggable="false" class="w-full h-full object-contain select-none">
+      <div id="inspectorGlare" class="inspector-glare"></div>
+      <div id="inspectorLoading" class="absolute inset-0 z-10 flex items-center justify-center bg-slate-900/80 text-slate-400 text-xs gap-1.5"><i data-lucide="loader" class="w-4 h-4 animate-spin text-poke-yellow"></i> Loading Art...</div>
+    </div>
   </div>
-  <div class="px-2 pt-2 pb-0.5 flex items-center gap-2 text-xs text-slate-300 min-w-0">
+  <div class="px-2 pt-3 pb-0.5 flex items-center gap-2 text-xs sm:text-sm text-slate-300 min-w-0">
     <span id="inspectorCardName" class="font-semibold text-white truncate min-w-0 flex-1"></span>
     <span id="inspectorCardNum" class="font-mono text-slate-400 font-bold"></span>
   </div>
-  <div id="inspectorSetMeta" class="px-2 pb-1 text-[11px] text-slate-400 flex flex-col items-start gap-0.5 min-w-0 max-w-full">
+  <div id="inspectorSetMeta" class="px-2 pb-1 text-[11px] sm:text-xs text-slate-400 flex flex-col items-start gap-0.5 min-w-0 max-w-full">
     <span id="inspectorSetName" class="block w-full truncate"></span>
-    <span id="inspectorReleaseDate" class="block max-w-full text-poke-yellow font-mono text-[10px]"></span>
+    <span id="inspectorReleaseDate" class="block max-w-full text-poke-yellow font-mono text-[10px] sm:text-[11px]"></span>
   </div>
   <div id="inspectorCardDetails" class="px-2 pb-2 flex flex-wrap gap-1.5"></div>
-  <div class="text-[10px] text-center text-slate-500 pt-0.5">Tap anywhere to close</div>
+  <div id="inspectorHint" class="text-[10px] text-center text-slate-500 pt-0.5"></div>
 </div>
 
 <script>
@@ -389,7 +409,6 @@ function findDexEntry(index, text) {
    ========================================================== */
 /* PRICING START */
 const PRICING = {
-  enabled: false,   // master switch: true turns the value tile, #value page and price requests on
   tcgcsv: 'https://tcgcsv.com/tcgplayer/3',   // TCGplayer price-guide mirror. OFF: browsers are blocked from reading it (CORS)
   useTcgcsv: false,
   api: 'https://api.pokemontcg.io/v2/cards',
@@ -947,7 +966,7 @@ function refreshWorthUI() {
   icons();
 }
 // The total is stored in USD and converted when shown, so a new rate updates it instantly.
-if (PRICING.enabled) setTimeout(() => refreshFx(false).then(() => { try { if (appData.sets && appData.sets.length) refreshWorthUI(); } catch (e) {} }), 1500);
+setTimeout(() => refreshFx(false).then(() => { try { if (appData.sets && appData.sets.length) refreshWorthUI(); } catch (e) {} }), 1500);
 function ensureWorth() { if (appData.sets.length && worth.state !== 'loading' && worth.state !== 'error' && !worth.at) calcWorth(); }
 
 const ptcgCode = id => String(id).replace(/^([a-z]+)0*(\d+)\.5$/i, '$1$2pt5').replace(/^([a-z]+)0+(\d)/i, '$1$2');
@@ -1617,7 +1636,7 @@ function renderStats() {
           <span class="text-[11px] text-amber-300">cards sought</span>
         </div>
       </div>
-    </div>` + (!PRICING.enabled || appData.activeSetId || appData.libraryFilter === 'value' ? '' : worthTile());
+    </div>` + (appData.activeSetId || appData.libraryFilter === 'value' ? '' : worthTile());
 }
 
 const FILTERS = [['all', 'All'], ['need', 'Need'], ['own', 'Owned'], ['dupe', 'Duplicates'], ['secret', 'Secrets']];
@@ -2107,6 +2126,46 @@ function resolveSet(name) {
   return sets.find(x => x.id === appData.activeSetId) || {};
 }
 
+/* 3D tilt + glare. The card leans toward the pointer; releasing (or leaving) eases it back flat. */
+function initInspectorTilt(card, opts = {}) {
+  const MAX = opts.max || 16;
+  const reduced = opts.reduced || (() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+  let raf = 0, scheduled = false, pos = null;
+  const set = (k, v) => card.style.setProperty(k, v);
+  const paint = () => {
+    scheduled = false; if (!pos) return;
+    const { px, py } = pos;
+    set('--tiltY', ((px - 0.5) * 2 * MAX).toFixed(2) + 'deg');     // left/right lean
+    set('--tiltX', ((0.5 - py) * 2 * MAX).toFixed(2) + 'deg');     // up/down lean
+    set('--gx', (px * 100).toFixed(1) + '%'); set('--gy', (py * 100).toFixed(1) + '%');
+    set('--hx', (px * 100).toFixed(1) + '%'); set('--hy', (py * 100).toFixed(1) + '%');
+  };
+  const track = e => {
+    if (reduced()) return;
+    const r = card.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    pos = { px: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), py: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+    card.classList.add('is-active', 'is-tilting');
+    if (!scheduled) { scheduled = true; raf = requestAnimationFrame(paint); }
+  };
+  const reset = () => {
+    pos = null; if (scheduled) { cancelAnimationFrame(raf); scheduled = false; }
+    card.classList.remove('is-active', 'is-tilting');
+    ['--tiltX', '--tiltY'].forEach(k => set(k, '0deg'));
+    ['--gx', '--gy', '--hx', '--hy'].forEach(k => set(k, '50%'));
+  };
+  card.addEventListener('pointerenter', track);
+  card.addEventListener('pointermove', track);
+  card.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' && card.setPointerCapture) { try { card.setPointerCapture(e.pointerId); } catch (_) {} } track(e); });
+  card.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') reset(); });
+  card.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' || !card.hasPointerCapture || !card.hasPointerCapture(e.pointerId)) reset(); });
+  card.addEventListener('pointercancel', reset);
+  card.addEventListener('tilt-reset', reset);
+  card.addEventListener('contextmenu', e => { if (e.pointerType === 'touch') e.preventDefault(); });
+  return { track, reset };
+}
+initInspectorTilt($('inspectorCard'));
+
 let lastFocus = null;
 function showCardInspector(setName, num, name) {
   const set = resolveSet(setName);
@@ -2120,6 +2179,10 @@ function showCardInspector(setName, num, name) {
   const detailCard = (set.cards || []).find(c => cardKey(c.number) === cardKey(num) && c.name === name) || (set.cards || []).find(c => cardKey(c.number) === cardKey(num)) || {};
   const detailBits = [detailCard.type, detailCard.rarity, detailCard.status === 'need' ? 'Missing' : (detailCard.isRev ? 'Reverse Holo' : (detailCard.status ? 'Owned' : '')), Number(detailCard.duplicates) > 0 ? 'Dupe' : '', detailCard.notes].filter(Boolean);
   $('inspectorCardDetails').innerHTML = detailBits.map((v,i) => `<span class="px-2 py-1 rounded-md text-[10px] border ${i===2 && v==='Missing'?'bg-amber-500/10 text-amber-300 border-amber-500/30':'bg-slate-800 text-slate-300 border-slate-700'}">${esc(v)}</span>`).join('');
+  const tiltCard = $('inspectorCard');
+  tiltCard.classList.toggle('is-foil', !!(detailCard0 && (detailCard0.isRev || rarityRank(detailCard0.rarity) >= 3)));
+  tiltCard.dispatchEvent(new Event('tilt-reset'));
+  $('inspectorHint').textContent = matchMedia('(hover: none)').matches ? 'Drag the card to tilt it \u00b7 tap outside to close' : 'Move your mouse over the card \u00b7 click outside or press Esc to close';
   loading.style.display = 'flex';
   loading.innerHTML = `<i data-lucide="loader" class="w-4 h-4 animate-spin text-poke-yellow"></i> Loading Art...`;
   let i = 0;
@@ -2137,7 +2200,6 @@ function showCardInspector(setName, num, name) {
   if (chain.length) img.src = chain[0]; else img.onerror();
   bd.classList.remove('hidden'); requestAnimationFrame(() => bd.classList.add('opacity-100'));
   box.classList.remove('hidden');
-  box.style.left = `${Math.max(16, (innerWidth - 250) / 2)}px`; box.style.top = `${Math.max(20, (innerHeight - 360) / 2)}px`;
   requestAnimationFrame(() => { box.classList.remove('opacity-0', 'scale-95'); box.classList.add('opacity-100', 'scale-100'); });
   icons();
 }
@@ -2564,7 +2626,7 @@ function checkUrlHash() {
   }
 
   const cleanHash = rawHash.toLowerCase();
-  if (PRICING.enabled && (cleanHash === 'value' || cleanHash === 'worth')) {
+  if (cleanHash === 'value' || cleanHash === 'worth') {
     appData.activeSetId = null;
     appData.libraryPage = 'sets';
     appData.libraryFilter = 'value';

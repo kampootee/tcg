@@ -409,6 +409,7 @@ function findDexEntry(index, text) {
    ========================================================== */
 /* PRICING START */
 const PRICING = {
+  enabled: false,   // master switch: true turns the value tile, #value page and price requests on
   tcgcsv: 'https://tcgcsv.com/tcgplayer/3',   // TCGplayer price-guide mirror. OFF: browsers are blocked from reading it (CORS)
   useTcgcsv: false,
   api: 'https://api.pokemontcg.io/v2/cards',

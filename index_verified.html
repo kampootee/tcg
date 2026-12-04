@@ -2061,7 +2061,7 @@ function renderMasterDexGrid(entries) {
         </div>
         <div class="flex items-center justify-between gap-1 text-[11px] text-slate-400 min-w-0">
           ${e.setCode
-            ? `<span class="font-mono font-semibold text-slate-300 truncate" title="${esc(setLabel)}${e.setNumber ? ' #' + esc(e.setNumber) : ''}">${esc(e.setCode.toUpperCase())}${e.setNumber ? ` · #${esc(pad(e.setNumber))}` : ''}</span>`
+            ? `<span class="font-medium text-slate-300 truncate" title="${esc(setLabel)}${e.setNumber ? ' #' + esc(e.setNumber) : ''}">${esc(setLabel)}${e.setNumber ? ` · #${esc(pad(e.setNumber))}` : ''}</span>`
             : `<span class="text-slate-500 italic text-[10px]">Unassigned</span>`}
           ${noteBadge(e, 'tag', 'px-1.5 py-0.5 text-[9px] flex-shrink-0', 'max-w-[70px] truncate')}
         </div>
@@ -2091,8 +2091,7 @@ function renderMasterDexTable(entries) {
             <h4 ${inspectAttr} class="font-display font-semibold text-sm text-white truncate ${hasCard ? 'cursor-pointer hover:text-poke-yellow transition' : ''}">${esc(e.name)}</h4>
           </div>
           <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] text-slate-400">
-            ${e.setCode ? `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 font-mono font-semibold">${esc(e.setCode.toUpperCase())}${e.setNumber ? ` #${esc(pad(e.setNumber))}` : ''}</span>` : '<span class="text-slate-500 italic">No card chosen</span>'}
-            ${setLabel && setLabel !== e.setCode ? `<span class="truncate max-w-[120px]">${esc(setLabel)}</span>` : ''}
+            ${e.setCode ? `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 font-medium truncate max-w-[220px]" title="${esc(setLabel)}${e.setNumber ? ' #' + esc(e.setNumber) : ''}">${esc(setLabel)}${e.setNumber ? ` #${esc(pad(e.setNumber))}` : ''}</span>` : '<span class="text-slate-500 italic">No card chosen</span>'}
             ${noteBadge(e, 'tag', 'px-1.5 py-0.5', 'max-w-[90px] truncate')}
           </div>
         </div>
@@ -2123,8 +2122,8 @@ function renderMasterDexTable(entries) {
           ${noteBadge(e, 'tag', 'px-1.5 py-0.5 text-[10px]', 'max-w-[200px] truncate')}
         </div>
       </td>
-      <td class="py-2.5 px-4 text-slate-300">
-        ${e.setCode ? `<span class="font-mono font-semibold text-xs px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 mr-1.5">${esc(e.setCode.toUpperCase())}</span>${setLabel && setLabel !== e.setCode ? `<span class="text-slate-400">${esc(setLabel)}</span>` : ''}` : '<span class="text-slate-600">—</span>'}
+      <td class="py-2.5 px-4 text-slate-200 font-medium">
+        ${e.setCode ? esc(setLabel) : '<span class="text-slate-600">—</span>'}
       </td>
       <td class="py-2.5 px-4 font-mono text-slate-300">${e.setNumber ? `#${esc(pad(e.setNumber))}` : '<span class="text-slate-600">—</span>'}</td>
       <td class="py-2.5 px-4 text-center">${statusBadge(statusObj)}</td>
@@ -2569,7 +2568,7 @@ function showMasterDexInspector(dexDisplay) {
   lastFocus = document.activeElement;
   $('inspectorCardName').textContent = `${entry.name} (Dex #${padDex(entry.dexDisplay)})`;
   $('inspectorCardNum').textContent = entry.setNumber ? `#${pad(entry.setNumber)}` : '';
-  const setTitle = setObj.name && setObj.name !== entry.setCode ? `${setObj.name} (${entry.setCode.toUpperCase()})` : (entry.setCode || 'No set selected');
+  const setTitle = setObj.name || entry.setCode || 'No set selected';
   $('inspectorSetName').textContent = setTitle;
   const d = formatReleaseDate(setObj.releaseDate) || setObj.year || '';
   $('inspectorReleaseDate').textContent = d ? `Rel: ${d}` : '';

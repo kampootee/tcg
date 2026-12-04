@@ -114,18 +114,21 @@
 
 <header class="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-lg">
   <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
-    <div class="flex items-center gap-2 sm:gap-3 select-none">
-      <button id="navBackToLibraryBtn" data-action="library" class="hidden items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-poke-yellow border border-slate-700 text-xs font-bold transition shadow-sm" title="Return to Expansions Library">
+    <div class="flex items-center gap-1.5 sm:gap-3 select-none min-w-0">
+      <button id="navBackToLibraryBtn" data-action="library" class="hidden items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-poke-yellow border border-slate-700 text-xs font-bold transition shadow-sm flex-shrink-0" title="Return to Expansions Library">
         <i data-lucide="arrow-left" class="w-4 h-4 text-poke-yellow"></i><span>Library</span>
       </button>
-      <div class="flex items-center gap-2 sm:gap-3 cursor-pointer" data-action="library">
+      <div class="flex items-center gap-2 sm:gap-3 cursor-pointer min-w-0" data-action="library">
         <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-poke-red to-poke-yellow p-0.5 shadow-md shadow-poke-red/20 flex items-center justify-center flex-shrink-0">
           <div class="w-full h-full bg-slate-900 rounded-[10px] flex items-center justify-center"><i data-lucide="layers" class="w-4 h-4 sm:w-5 sm:h-5 text-poke-yellow"></i></div>
         </div>
-        <h1 class="font-display font-bold text-base sm:text-lg leading-tight tracking-tight text-white flex items-center gap-1.5 sm:gap-2">
-          TCG Collection <span class="text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 rounded-full bg-poke-red/20 text-red-400 font-semibold border border-poke-red/30">Vault</span><button data-action="open-masterdex" id="masterDexNavBtn" class="ml-1 text-[9px] sm:text-[11px] px-2 py-1 rounded-lg border border-poke-yellow/30 bg-poke-yellow/10 text-poke-yellow hover:bg-poke-yellow/20 font-bold tracking-wide whitespace-nowrap transition">MASTER POKEDEX</button>
+        <h1 class="font-display font-bold text-sm sm:text-lg leading-tight tracking-tight text-white flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <span id="brandTitleText" class="truncate">TCG Collection</span> <span class="text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 rounded-full bg-poke-red/20 text-red-400 font-semibold border border-poke-red/30 flex-shrink-0">Vault</span>
         </h1>
       </div>
+      <button id="navMasterDexBtn" data-action="open-masterdex" class="inline-flex items-center gap-1 text-[10px] sm:text-xs px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-poke-yellow/15 hover:bg-poke-yellow/25 text-poke-yellow font-semibold border border-poke-yellow/35 transition cursor-pointer flex-shrink-0 whitespace-nowrap" title="Open Master Pokédex (1–1025)">
+        <i data-lucide="book-marked" class="w-3 h-3 hidden sm:inline"></i><span>Master Pokédex</span>
+      </button>
     </div>
     <div class="flex items-center gap-1.5 sm:gap-3">
       <div class="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300">
@@ -295,7 +298,9 @@ const CONFIG = {
   loadAllForSought: false,
   cacheKey: 'poke_vault_cache_v6',
   thumbSize: 'small',    // list/table rows and search results: 'small' | 'medium' | 'large'
-  tileSize: 'medium'     // set covers, binder, secrets and hunt grids (falls back to large when a size is missing)
+  tileSize: 'medium',    // set covers, binder, secrets and hunt grids (falls back to large when a size is missing)
+  masterdexTabName: 'MASTERDEX',
+  masterdexCacheKey: 'poke_vault_masterdex_v1'
 };
 
 const $ = id => document.getElementById(id);
@@ -325,9 +330,10 @@ const appData = {
   sets: [], filterStatus: 'all', searchQuery: '', viewMode: 'table', activeSetId: null, binderPage: 0, binderMode: 'flip', binderDir: 'next',
   librarySort: 'sheet', libraryFilter: 'all', libraryPage: 'sets',
   missingSetFilter: 'all', missingRarityFilter: 'all', missingTypeFilter: 'all',
-  totalWanted: null, showAllHits: false,
-  masterdexRows: [], masterdexLoaded: false, masterdexLoading: false, masterdexError: '', masterdexSearch: '', masterdexFilter: 'all',
-  cfg: { sheetId: CONFIG.sheetId, autoSync: true, lastSynced: null, totalWanted: null }
+  totalOwned: null, totalWanted: null, showAllHits: false,
+  masterdex: [], masterdexLoaded: false, masterdexLoading: false, masterdexFailed: false,
+  masterdexFilter: 'all', masterdexGen: 'all', masterdexView: 'grid',
+  cfg: { sheetId: CONFIG.sheetId, autoSync: true, lastSynced: null, totalOwned: null, totalWanted: null }
 };
 let setByName = new Map();
 
@@ -1162,6 +1168,17 @@ let manifestProblems = [];
 function rowsToManifest(rows) {
   if (!rows.length) return null;
 
+  // Total owned from Sets tab Col O Row 2 (=SUM(F2:F))
+  const rawO2 = rows[1] && rows[1][14] !== undefined ? String(rows[1][14]).replace(/[,]/g, '').trim() : '';
+  const o2Val = parseFloat(rawO2);
+  if (!isNaN(o2Val)) {
+    appData.totalOwned = o2Val;
+    appData.cfg.totalOwned = o2Val;
+  } else {
+    appData.totalOwned = null;
+    appData.cfg.totalOwned = null;
+  }
+
   // Total wanted: first number in column N of the top 3 rows, so a title row above the header doesn't break it.
   for (let i = 0; i < Math.min(3, rows.length); i++) {
     const v = parseFloat(String((rows[i] && rows[i][13]) ?? '').replace(/[,]/g, '').trim());
@@ -1177,7 +1194,7 @@ function rowsToManifest(rows) {
     const r = rows[i];
     if (!r || !r[0] || !r[0].trim()) continue;
     const code = r[0].trim();
-    const isJp = /jp/i.test(r[4] || '') || /^jp/i.test(code);
+    const lang = String(r[4] ?? '').trim().toUpperCase() || 'EN';
     const tabName = code;
     const owned = parseFloat(r[5]) || 0, total = parseFloat(r[6]) || 0;
     let pct = parseFloat(String(r[7] ?? '').replace('%', '').trim());
@@ -1186,7 +1203,7 @@ function rowsToManifest(rows) {
     manifest.push({
       code, tab: tabName, name: (r[1] || '').trim() || code,
       releaseDate: (r[2] || '').trim(), coverCard: (r[3] || '').trim(),
-      lang: isJp ? 'JP' : 'EN',
+      lang,
       manifestOwned: owned, manifestTotal: total, manifestPct: isNaN(pct) ? 0 : Math.round(pct),
       manifestBase: baseTotal,
       artCode: (r[8] || '').trim(), imageBase: (r[9] || '').trim(), scrydexId: (r[10] || '').trim()
@@ -1263,113 +1280,6 @@ async function fetchTab(sheetId, tabName, meta = {}) {
   } catch (err) { return null; }
 }
 
-
-/* ==========================================================
-   MASTER POKEDEX
-   A-D select the chosen printing; F is owned; I is the note.
-   H (wanted) and J (image override) are intentionally ignored.
-   ========================================================== */
-async function fetchMasterdexRows() {
-  const sheetId = appData.cfg.sheetId;
-  if (!sheetId) throw new Error('Connect your Google Sheet before opening the Master Pokédex.');
-  let rows = null;
-  if (CONFIG.apiKey) {
-    try { rows = await fetchApiRows(sheetId, 'MASTERDEX'); }
-    catch (e) { console.warn('MASTERDEX API read failed; trying CSV feed:', e.message); }
-  }
-  if (!rows) {
-    const base = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv`;
-    for (const name of ['MASTERDEX', 'Masterdex', 'masterdex']) {
-      try {
-        const csv = await fetchText(`${base}&sheet=${encodeURIComponent(name)}&t=${Date.now()}`);
-        if (!csv || csv.length < 10 || /^\s*</.test(csv)) continue;
-        rows = parseCSVToArray(csv); break;
-      } catch (e) {}
-    }
-  }
-  if (!rows || !rows.length) throw new Error('Could not read the MASTERDEX tab. Check its exact tab name and that the spreadsheet is shared as viewable by anyone with the link.');
-  let start = 0;
-  for (let i = 0; i < Math.min(rows.length, 8); i++) {
-    const h = (rows[i] || []).map(v => String(v || '').trim().toLowerCase());
-    if (h.some(v => /pokedex|pokédex|dex.?number/.test(v)) && h.some(v => /pokemon|pokémon|name/.test(v))) { start = i + 1; break; }
-  }
-  const result = [];
-  for (let i = start; i < rows.length; i++) {
-    const r = rows[i] || [];
-    const dex = String(r[0] ?? '').trim(), name = String(r[1] ?? '').trim();
-    const setCode = String(r[2] ?? '').trim(), setNumber = String(r[3] ?? '').trim();
-    if (!/^\d+$/.test(dex) || !name || !setCode || !setNumber) continue;
-    const matchedSet = appData.sets.find(s => cleanKey(s.code) === cleanKey(setCode) || cleanKey(s.tab) === cleanKey(setCode));
-    const setMeta = matchedSet || { code:setCode, tab:setCode, name:setCode, lang:/^jp/i.test(setCode)?'JP':'EN', isJapanese:/^jp/i.test(setCode), scrydexId:'' };
-    const notes = String(r[8] ?? '').trim();
-    const card = { number:setNumber, name, notes, status:String(r[5] ?? '').trim()==='1'?'own':'need', want:'', imageUrl:'' };
-    result.push({ dex:Number(dex), name, setCode, setNumber, owned:String(r[5] ?? '').trim()==='1', notes, setMeta, card });
-  }
-  result.sort((a,b)=>a.dex-b.dex);
-  return result;
-}
-
-async function ensureMasterdexLoaded() {
-  if (appData.masterdexLoaded || appData.masterdexLoading) return;
-  appData.masterdexLoading = true; appData.masterdexError = '';
-  renderMasterdexView();
-  try {
-    appData.masterdexRows = await fetchMasterdexRows();
-    appData.masterdexLoaded = true;
-  } catch (e) { appData.masterdexError = e.message || 'Could not load MASTERDEX.'; }
-  finally {
-    appData.masterdexLoading = false;
-    if (appData.libraryFilter === 'masterdex') renderApp();
-  }
-}
-
-function renderMasterdexView() {
-  const container = $('setsContainer'), rows = appData.masterdexRows || [];
-  const q = String(appData.masterdexSearch || '').trim().toLowerCase();
-  const filtered = rows.filter(r =>
-    (!q || r.name.toLowerCase().includes(q) || String(r.dex).includes(q) || r.setCode.toLowerCase().includes(q)) &&
-    (appData.masterdexFilter === 'all' || (appData.masterdexFilter === 'owned' ? r.owned : !r.owned))
-  );
-  if (appData.masterdexLoading && !rows.length) {
-    container.innerHTML = `<div class="rounded-2xl bg-slate-900 border border-slate-800 p-8 text-center text-sm text-slate-400"><i data-lucide="loader" class="w-5 h-5 animate-spin inline-block mr-2 text-poke-yellow"></i>Loading Master Pokédex…</div>`;
-    return;
-  }
-  if (appData.masterdexError) {
-    container.innerHTML = `<div class="rounded-2xl bg-slate-900 border border-red-500/30 p-6 text-center"><p class="text-sm font-semibold text-white">Master Pokédex could not be loaded</p><p class="text-xs text-slate-400 mt-2">${esc(appData.masterdexError)}</p><button data-action="reload-masterdex" class="mt-4 px-4 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm text-poke-yellow">Try again</button></div>`;
-    return;
-  }
-  const ownedCount = rows.filter(r=>r.owned).length;
-  const cards = filtered.map(row => {
-    const idx = rows.indexOf(row), sources = getCardImageSources(row.setMeta,row.card,CONFIG.tileSize);
-    const note = row.notes ? `<span data-note="${esc(row.notes)}" data-note-title="${esc(row.name)}" class="absolute top-2 right-2 z-10 rounded-md bg-amber-500/90 text-slate-950 p-1"><i data-lucide="sticky-note" class="w-3.5 h-3.5"></i></span>` : '';
-    return `<article class="rounded-xl overflow-hidden bg-slate-900 border ${row.owned?'border-emerald-500/40':'border-slate-800'} hover:border-poke-yellow/60 transition">
-      <button data-action="inspect-masterdex" data-index="${idx}" class="block w-full p-2 text-left">
-        <div class="relative aspect-[2.5/3.5] rounded-lg overflow-hidden bg-slate-950 mb-2">
-          <img ${imgSrcAttrs(sources)} alt="${esc(row.name)} card artwork" loading="lazy" decoding="async" class="w-full h-full object-contain">
-          ${note}<span class="absolute bottom-1.5 left-1.5 rounded bg-slate-950/85 px-1.5 py-0.5 text-[10px] font-mono text-white">#${String(row.dex).padStart(4,'0')}</span>
-          ${row.owned?'<span class="absolute top-2 left-2 rounded-md bg-emerald-500/90 text-slate-950 px-1.5 py-1 text-[9px] font-bold">OWNED</span>':''}
-        </div>
-        <div class="text-xs font-semibold text-white truncate">${esc(row.name)}</div>
-        <div class="text-[10px] text-slate-400 mt-0.5 truncate">${esc(row.setCode)} · #${esc(row.setNumber)}</div>
-      </button></article>`;
-  }).join('');
-  container.innerHTML = `<section class="space-y-4">
-    <div class="rounded-2xl bg-slate-900/90 border border-slate-800 p-3 sm:p-4">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div><h2 class="font-display text-lg sm:text-xl font-bold text-white">Master Pokédex</h2><p class="text-xs text-slate-400 mt-0.5">One selected card for each Pokémon · ${rows.length.toLocaleString()} entries</p></div>
-        <div class="flex gap-2 text-xs"><span class="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">${ownedCount} owned</span><span class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-300">${rows.length-ownedCount} missing</span></div>
-      </div>
-      <div class="mt-3 flex flex-col sm:flex-row gap-2">
-        <input type="search" id="masterdexSearch" value="${esc(appData.masterdexSearch)}" placeholder="Search Pokémon or Pokédex number…" class="flex-1 min-w-0 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-poke-yellow/60">
-        <select data-action="masterdex-filter" class="control-select rounded-lg bg-slate-950 border border-slate-700 px-3 text-sm text-slate-100">
-          <option value="all" ${appData.masterdexFilter==='all'?'selected':''}>All Pokémon</option><option value="owned" ${appData.masterdexFilter==='owned'?'selected':''}>Owned</option><option value="missing" ${appData.masterdexFilter==='missing'?'selected':''}>Missing</option>
-        </select>
-      </div><p class="text-[11px] text-slate-500 mt-2">Showing ${filtered.length} of ${rows.length} entries · card selection from columns C and D</p>
-    </div>
-    <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">${cards || '<p class="col-span-full text-center text-sm text-slate-400 py-10">No Pokémon match this search.</p>'}</div>
-  </section>`;
-}
-
 let syncing = false, firstLoad = false;
 async function syncLiveSheet({ background = false } = {}) {
   const { sheetId } = appData.cfg;
@@ -1386,19 +1296,19 @@ async function syncLiveSheet({ background = false } = {}) {
     manifestCodeSet = new Set(manifest.map(m => cleanKey(m.code)));
     const prev = new Map(appData.sets.map(x => [x.id, x]));
     const fresh = manifest.map((m, idx) => {
-      const isJp = m.lang === 'JP' || /\[jp\]|^jp[\s\-_]/i.test(m.name) || /\[jp\]|^jp[\s\-_]/i.test(m.code);
+      const isJp = m.lang === 'JP';
       const id = (isJp ? 'jp_' : 'en_') + cleanKey(m.code);
       const old = prev.get(id);
       const hasCards = !!(old && old.cards && old.cards.length) && m.manifestOwned > 0;
       return {
-        id, code: m.code, tab: m.tab, name: m.name, lang: isJp ? 'JP' : 'EN', isJapanese: isJp, tabIndex: idx,
+        id, code: m.code, tab: m.tab, name: m.name, lang: m.lang, isJapanese: isJp, tabIndex: idx,
         releaseDate: m.releaseDate || (old && old.releaseDate) || null,
         year: (m.releaseDate.match(/\b(19\d\d|20\d\d)\b/) || [])[1] || (old && old.year) || null,
         coverCard: m.coverCard, artCode: m.artCode, imageBase: m.imageBase, scrydexId: m.scrydexId,
         manifestOwned: m.manifestOwned, manifestTotal: m.manifestTotal, manifestPct: m.manifestPct,
         manifestBase: m.manifestBase,
         cards: hasCards ? old.cards : [],
-        isLoaded: hasCards, stale: hasCards,
+        isLoaded: hasCards, stale: false,
         dexId: old?.dexId, ptcg: old?.ptcg, logo: old?.logo, images: old?.images, enriched: !!(old && old.enriched)
       };
     });
@@ -1411,6 +1321,7 @@ async function syncLiveSheet({ background = false } = {}) {
     if (CONFIG.loadAllForSought) preloadOwnedSets();
     const open = appData.sets.find(s => s.id === appData.activeSetId);
     if (open) loadSetCardsOnDemand(open).then(renderApp);
+    if (appData.masterdexLoaded || appData.libraryFilter === 'masterdex') loadMasterDex({ force: true, silent: true });
     if (!background) showToast(`Loaded ${appData.sets.filter(isVisible).length} active expansions.`, 'success');
     return true;
   } catch (err) {
@@ -1458,12 +1369,269 @@ function preloadOwnedSets() {
     for (let i = 0; i < todo.length; i += 4) {
       await Promise.all(todo.slice(i, i + 4).map(s => loadSetCardsOnDemand(s, { silent: true })));
       renderStats();
-      if (!appData.activeSetId && appData.searchQuery.trim()) renderMainContent();
+      if (!appData.activeSetId && (appData.searchQuery.trim() || appData.libraryFilter === 'masterdex')) renderMainContent();
       icons();
       if (i + 4 < todo.length) await sleep(250);
     }
   })().finally(() => { preloading = null; renderStats(); if (!appData.activeSetId) renderMainContent(); icons(); });
   return preloading;
+}
+
+/* ==========================================================
+   MASTER POKÉDEX (100% sheet-driven from MASTERDEX + Set tabs)
+   ========================================================== */
+const padDex = n => {
+  const v = String(n ?? '').trim().replace(/^#/, '');
+  if (!v) return '????';
+  return /^\d+$/.test(v) ? v.padStart(4, '0') : v;
+};
+
+function normalizeSpeciesName(raw) {
+  let s = String(raw || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/♀/g, 'f').replace(/♂/g, 'm')
+    .trim();
+  const exact = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // Strip common TCG card prefixes/suffixes so variant cards (e.g. "Articuno ex", "Dark Dragonite") can auto-match base species
+  let base = s
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[δ☆*]/g, ' ')
+    .replace(/(ex|gx|v|vmax|vstar|prime|legend|break|lv\.?\s*x)/gi, ' ')
+    .replace(/^(dark|light|shining|radiant|mega|m|team\s+rocket's|rocket's|brock's|misty's|lt\.?\s*surge's|erika's|koga's|sabrina's|blaine's|giovanni's|team\s+magma's|team\s+aqua's|holon's)\s+/i, '')
+    .trim();
+  const species = base.toLowerCase().replace(/[^a-z0-9]/g, '') || exact;
+  return { exact, species };
+}
+
+function saveMasterDexCache() {
+  try {
+    store.set(CONFIG.masterdexCacheKey, JSON.stringify(appData.masterdex.map(({ _q, ...e }) => e)));
+  } catch (e) {}
+}
+
+function resolveMasterDexSet(setCode) {
+  const raw = String(setCode || '').trim();
+  if (!raw) return null;
+  const upper = raw.toUpperCase();
+  const key = cleanKey(raw);
+  let hit = (appData.sets || []).find(s =>
+    (s.code || '').toUpperCase() === upper ||
+    (s.tab || '').toUpperCase() === upper
+  );
+  if (!hit && key) {
+    hit = (appData.sets || []).find(s => cleanKey(s.code) === key || cleanKey(s.tab) === key);
+  }
+  if (hit) return hit;
+  const isJp = /^jp/i.test(raw);
+  return {
+    id: (isJp ? 'jp_' : 'en_') + key,
+    code: raw,
+    tab: raw,
+    name: raw,
+    lang: isJp ? 'JP' : 'EN',
+    isJapanese: isJp,
+    cards: []
+  };
+}
+
+// Scans visible set tabs in Sets-tab order to find the first owned card for each Pokémon name
+function buildOwnedPokemonIndex() {
+  const exactMap = new Map();
+  const speciesMap = new Map();
+  const orderedSets = [...(appData.sets || [])]
+    .filter(isVisible)
+    .sort((a, b) => (a.tabIndex ?? 9999) - (b.tabIndex ?? 9999));
+
+  for (const set of orderedSets) {
+    const cards = set.cards || [];
+    if (!cards.length) continue;
+    for (const card of cards) {
+      if (!isOwned(card)) continue;
+      const { exact, species } = normalizeSpeciesName(card.name);
+      if (exact && !exactMap.has(exact)) exactMap.set(exact, { set, card });
+      if (species && !speciesMap.has(species)) speciesMap.set(species, { set, card });
+    }
+  }
+  return { exactMap, speciesMap };
+}
+
+function resolveMasterDexEntries(entries) {
+  const { exactMap, speciesMap } = buildOwnedPokemonIndex();
+  return (entries || []).map(e => {
+    const hasManual = !!(e.setCode && e.setNumber) || !!e.imageUrl;
+    if (hasManual) {
+      const setObj = resolveMasterDexSet(e.setCode);
+      const matchedCard = setObj && (setObj.cards || []).find(c => cardKey(c.number) === cardKey(e.setNumber));
+      const owned = e.ownedExplicit !== null
+        ? e.ownedExplicit
+        : !!(matchedCard && isOwned(matchedCard));
+      return {
+        ...e,
+        resolvedSetCode: e.setCode,
+        resolvedSetNumber: e.setNumber,
+        resolvedSetObj: setObj,
+        resolvedCardName: (matchedCard && matchedCard.name) || e.name,
+        resolvedOwned: owned,
+        isAuto: false
+      };
+    }
+
+    const keys = e.exactKey ? { exact: e.exactKey, species: e.speciesKey } : normalizeSpeciesName(e.name);
+    const autoHit = (keys.exact && exactMap.get(keys.exact)) || (keys.species && speciesMap.get(keys.species)) || null;
+    if (autoHit) {
+      return {
+        ...e,
+        resolvedSetCode: autoHit.set.code,
+        resolvedSetNumber: autoHit.card.number,
+        resolvedSetObj: autoHit.set,
+        resolvedCardName: autoHit.card.name || e.name,
+        resolvedOwned: true,
+        isAuto: true
+      };
+    }
+
+    return {
+      ...e,
+      resolvedSetCode: '',
+      resolvedSetNumber: '',
+      resolvedSetObj: null,
+      resolvedCardName: e.name,
+      resolvedOwned: e.ownedExplicit === true,
+      isAuto: false
+    };
+  });
+}
+
+function parseMasterDexRows(rows) {
+  if (!rows || !rows.length) return [];
+  const width = Math.max(...rows.slice(0, 50).map(r => r.length));
+  rows.forEach(r => { while (r.length < width) r.push(''); });
+
+  let start = 0;
+  for (let i = 0; i < Math.min(rows.length, 5); i++) {
+    const a = String(rows[i][0] || '').trim();
+    const b = String(rows[i][1] || '').trim();
+    if (/^(#|dex|pokedex|pokédex|num|no|number|id)$/i.test(a) || /^(pokemon|pokémon|name|card\s*name)$/i.test(b)) {
+      start = i + 1;
+      break;
+    }
+  }
+
+  const entries = [];
+  for (let i = start; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r.every(c => !String(c).trim())) continue;
+    const rawDex = String(r[0] || '').trim();
+    const name = String(r[1] || '').trim();
+    if (/^(total|sum)$/i.test(rawDex) || /^(total|sum)$/i.test(name)) continue;
+    if (!rawDex && !name) continue;
+
+    const numMatch = rawDex.replace(/^#/, '').match(/^\d+$/);
+    const dexNum = numMatch ? parseInt(numMatch[0], 10) : null;
+    const dexDisplay = dexNum !== null ? String(dexNum) : rawDex;
+
+    const setCode = String(r[2] || '').trim();     // Col C: Optional Set Code override (e.g. ME6)
+    const setNumber = String(r[3] || '').trim();   // Col D: Optional Card Number override (e.g. 78)
+    const rawOwned = String(r[5] ?? '').trim();    // Col F: Owned (1 = owned, 0 = need, blank = inherit from set)
+    let ownedExplicit = null;
+    if (rawOwned !== '') {
+      const vF = parseFloat(rawOwned);
+      ownedExplicit = !isNaN(vF) ? vF >= 1 : /^(own|owned|yes|y|true|x)$/i.test(rawOwned);
+    }
+    const wantRaw = String(r[7] ?? '').trim();     // Col H: Wanted (largely ignored here)
+    const want = !cellUrl(wantRaw) && (parseFloat(wantRaw) >= 1 || /^(1|y|yes|x|true)$/i.test(wantRaw)) ? 1 : 0;
+    const notes = String(r[8] ?? '').trim();       // Col I: Note
+    const imageUrl = cellUrl(r[9]) || '';          // Col J: Optional image override
+    const displayName = name || (dexDisplay ? `Pokémon #${dexDisplay}` : 'Unknown');
+    const norm = normalizeSpeciesName(displayName);
+
+    entries.push({
+      dexNum,
+      dexDisplay,
+      name: displayName,
+      exactKey: norm.exact,
+      speciesKey: norm.species,
+      setCode,
+      setNumber,
+      owned: ownedExplicit === true,
+      ownedExplicit,
+      want,
+      notes,
+      imageUrl,
+      _q: `${dexDisplay} ${padDex(dexDisplay)} ${displayName} ${setCode} ${setNumber} ${notes}`.toLowerCase()
+    });
+  }
+  return entries;
+}
+
+let masterdexPromise = null;
+async function loadMasterDex({ force = false, silent = false } = {}) {
+  if (!force && appData.masterdexLoaded && appData.masterdex.length) {
+    if (appData.masterdex.some(e => !e.setCode || !e.setNumber)) preloadOwnedSets();
+    return appData.masterdex;
+  }
+  if (masterdexPromise) return masterdexPromise;
+  const sheetId = appData.cfg.sheetId;
+  if (!sheetId) return [];
+
+  appData.masterdexLoading = true;
+  appData.masterdexFailed = false;
+  if (!appData.activeSetId && appData.libraryFilter === 'masterdex') { renderMainContent(); icons(); }
+
+  masterdexPromise = (async () => {
+    try {
+      let rows = null;
+      const tabName = CONFIG.masterdexTabName || 'MASTERDEX';
+      if (CONFIG.apiKey) {
+        try {
+          const apiRows = await fetchApiRows(sheetId, tabName);
+          if (apiRows && !looksLikeSetsTab(apiRows)) rows = apiRows;
+        } catch (e) {}
+      }
+      if (!rows) {
+        const names = [...new Set([tabName, 'MasterDex', 'Masterdex', 'masterdex', `${tabName} `])];
+        for (const nm of names) {
+          let csv;
+          try {
+            csv = await fetchText(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(nm)}&t=${Date.now()}`);
+          } catch (e) { continue; }
+          if (!csv || csv.length < 20 || /^\s*</.test(csv)) continue;
+          const parsed = parseCSVToArray(csv);
+          if (looksLikeSetsTab(parsed)) continue;
+          rows = parsed;
+          break;
+        }
+      }
+      if (!rows) throw new Error(`Could not load "${tabName}" tab.`);
+      const parsedEntries = parseMasterDexRows(rows);
+      appData.masterdex = parsedEntries;
+      appData.masterdexLoaded = true;
+      appData.masterdexFailed = false;
+      saveMasterDexCache();
+      if (parsedEntries.some(e => !e.setCode || !e.setNumber)) preloadOwnedSets();
+      return parsedEntries;
+    } catch (err) {
+      console.warn('Master Pokédex sync error:', err);
+      appData.masterdexFailed = !appData.masterdex.length;
+      if (!silent && !appData.masterdex.length) showToast(`Couldn't load "${CONFIG.masterdexTabName}" tab.`, 'error');
+      return appData.masterdex;
+    } finally {
+      appData.masterdexLoading = false;
+      masterdexPromise = null;
+      if (!appData.activeSetId && appData.libraryFilter === 'masterdex') { renderMainContent(); icons(); }
+    }
+  })();
+
+  return masterdexPromise;
+}
+
+function ensureMasterDex() {
+  if (!appData.masterdexLoaded && !appData.masterdexLoading) {
+    loadMasterDex();
+  } else if (appData.masterdex.some(e => !e.setCode || !e.setNumber)) {
+    preloadOwnedSets();
+  }
 }
 
 function cellUrl(raw) {
@@ -1503,8 +1671,11 @@ function parseSheetCsv(tabName, csvText, meta = {}) {
     const isHeaderColA = /^(#|num|no|card|number|id|code|pokedex|dex)$/i.test(colA);
     const isCardId = /^[\d]+[a-z0-9_-]*$/i.test(colA) || /^[a-z0-9#-]+$/i.test(colA);
 
-    // A header bar above the cards: a row repeating the set code/name, or starting with a label word (Owned, Total...).
-    const isBarRow = cleanKey(colA) === cleanKey(tabName) || (!!meta.name && cleanKey(colB) === cleanKey(meta.name) && !/^\d/.test(colA)) || (!/^\d/.test(colA) && /^(owned|total|completion|progress|cards?|set|have|need|missing|wanted|dupes?|duplicates|rarity|type|status|notes?|image)\b/i.test(colA));
+    // A header bar above the cards: a row repeating the set code/name, starting with a label word, or (best signal)
+    // whose first cell isn't shaped like a card number while a real card row follows within the first 8 rows.
+    const cardLikeA = v => /^#?[A-Za-z]{0,5}\d{1,5}[A-Za-z]{0,3}(\/\S*)?$/.test(v) || /^[A-Za-z]{1,4}$/.test(v);
+    const cardRowFollows = rows.slice(i + 1, 8).some(x => x && String(x[1] || '').trim() && cardLikeA(String(x[0] || '').trim()));
+    const isBarRow = cleanKey(colA) === cleanKey(tabName) || (!!meta.name && cleanKey(colB) === cleanKey(meta.name) && !/^\d/.test(colA)) || (!/^\d/.test(colA) && /^(owned|total|completion|progress|cards?|set|have|need|missing|wanted|dupes?|duplicates|rarity|type|status|notes?|image)\b/i.test(colA)) || (!!colA && !cardLikeA(colA) && cardRowFollows);
 
     if (colB && !isHeaderName && !isBarRow && (isCardId || !isHeaderColA)) {
       start = i;
@@ -1727,8 +1898,11 @@ function renderStats() {
     $('statsSection').innerHTML = block() + block();
     return;
   }
-  const rows = appData.sets.filter(isVisible).map(s => ({ s, st: getSetStats(s) }));
-  const owned = rows.reduce((n, r) => n + r.st.owned, 0);
+  const visibleSets = appData.sets.filter(isVisible);
+  const manifestOwnedSum = visibleSets.reduce((n, s) => n + (Number(s.manifestOwned) || 0), 0);
+  const owned = (appData.totalOwned !== null && appData.totalOwned !== undefined && !isNaN(appData.totalOwned))
+    ? Number(appData.totalOwned)
+    : manifestOwnedSum;
 
   let loadedWanted = 0;
   appData.sets.filter(isVisible).forEach(s => {
@@ -1765,12 +1939,12 @@ function renderStats() {
           <span class="text-[11px] text-amber-300">cards sought</span>
         </div>
       </div>
-    </div>` + (!PRICING.enabled || appData.activeSetId || appData.libraryFilter === 'value' ? '' : worthTile());
+    </div>` + (!PRICING.enabled || appData.activeSetId || appData.libraryFilter === 'value' || appData.libraryFilter === 'masterdex' ? '' : worthTile());
 }
 
 const FILTERS = [['all', 'All'], ['need', 'Need'], ['own', 'Owned'], ['dupe', 'Duplicates'], ['secret', 'Secrets']];
 function renderToolbar() {
-  $('topFilters').classList.toggle('hidden', !appData.searchQuery.trim() || !!appData.activeSetId);
+  $('topFilters').classList.toggle('hidden', !appData.searchQuery.trim() || !!appData.activeSetId || appData.libraryFilter === 'masterdex');
   $('topFilters').innerHTML = FILTERS.map(([k, l]) => `<button data-action="filter" data-filter="${k}" class="px-3 py-1.5 rounded-lg font-medium transition ${appData.filterStatus === k ? 'text-white bg-slate-800' : 'text-slate-400 hover:text-white'}">${l}</button>`).join('');
 }
 
@@ -1792,15 +1966,6 @@ function skipIdenticalRenders(el) {
 
 function renderMainContent() {
   const container = $('setsContainer'), back = $('navBackToLibraryBtn');
-  if (appData.libraryFilter === 'masterdex') {
-    $('statsSection').classList.add('hidden');
-    back.classList.add('hidden'); back.classList.remove('inline-flex');
-    $('noSetsFallback').classList.add('hidden');
-    $('searchInputHome').classList.add('hidden');
-    renderMasterdexView();
-    return;
-  }
-  $('statsSection').classList.remove('hidden');
   skipIdenticalRenders(container);
   const searchEl = $('searchInput');
   const searchWasFocused = document.activeElement === searchEl;
@@ -1810,10 +1975,22 @@ function renderMainContent() {
   $('noSetsFallback').classList.toggle('hidden', !empty || loadingFirst);
   if (empty) { container.innerHTML = loadingFirst ? `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4" role="status" aria-label="Loading your collection">${'<div class="rounded-2xl bg-slate-900 border border-slate-800/80 aspect-[2.5/3.6] animate-pulse"></div>'.repeat(6)}</div>` : ''; back.classList.add('hidden'); back.classList.remove('inline-flex'); return; }
   const active = !!appData.activeSetId;
-  const isSpecialView = active || appData.libraryFilter === 'wanted' || appData.libraryFilter === 'value';
+  const isMasterDex = !active && appData.libraryFilter === 'masterdex';
+  const isSpecialView = active || appData.libraryFilter === 'wanted' || appData.libraryFilter === 'value' || isMasterDex;
   back.classList.toggle('hidden', !isSpecialView); 
   back.classList.toggle('inline-flex', isSpecialView);
-  if (active) renderActiveSetView(container); else if (appData.libraryFilter === 'value') renderValueView(container); else renderLibraryShelf(container);
+  const brandTitle = $('brandTitleText');
+  if (brandTitle) brandTitle.className = isSpecialView ? 'hidden sm:inline truncate' : 'truncate';
+  const mdBtn = $('navMasterDexBtn');
+  if (mdBtn) {
+    mdBtn.className = isMasterDex
+      ? 'inline-flex items-center gap-1 text-[10px] sm:text-xs px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-poke-yellow text-slate-950 font-bold border border-poke-yellow shadow-sm shadow-poke-yellow/25 transition cursor-pointer flex-shrink-0 whitespace-nowrap'
+      : 'inline-flex items-center gap-1 text-[10px] sm:text-xs px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-poke-yellow/15 hover:bg-poke-yellow/25 text-poke-yellow font-semibold border border-poke-yellow/35 transition cursor-pointer flex-shrink-0 whitespace-nowrap';
+  }
+  if (active) renderActiveSetView(container);
+  else if (isMasterDex) renderMasterDexView(container);
+  else if (appData.libraryFilter === 'value') renderValueView(container);
+  else renderLibraryShelf(container);
   mountSearchInput(active);
   if (searchWasFocused) {
     const input = $('searchInput');
@@ -1852,6 +2029,255 @@ function renderSetCard(set) {
       </div>
       <div class="w-full bg-slate-700/90 h-2 rounded-full mt-2 overflow-hidden"><div class="${complete ? 'bg-emerald-400' : 'bg-gradient-to-r from-poke-red via-poke-yellow to-emerald-400'} h-full rounded-full transition-all duration-500" style="width:${st.pct}%"></div></div>
     </div></div>`;
+}
+
+const DEX_GENERATIONS = [
+  ['all', 'All Generations (1–1025)', 1, 99999],
+  ['1', 'Gen 1 · Kanto (#0001–#0151)', 1, 151],
+  ['2', 'Gen 2 · Johto (#0152–#0251)', 152, 251],
+  ['3', 'Gen 3 · Hoenn (#0252–#0386)', 252, 386],
+  ['4', 'Gen 4 · Sinnoh (#0387–#0493)', 387, 493],
+  ['5', 'Gen 5 · Unova (#0494–#0649)', 494, 649],
+  ['6', 'Gen 6 · Kalos (#0650–#0721)', 650, 721],
+  ['7', 'Gen 7 · Alola (#0722–#0809)', 722, 809],
+  ['8', 'Gen 8 · Galar / Hisui (#0810–#0905)', 810, 905],
+  ['9', 'Gen 9 · Paldea (#0906–#1025)', 906, 1025]
+];
+
+function renderMasterDexView(container) {
+  if (appData.masterdexLoading && !appData.masterdex.length) {
+    container.innerHTML = `<div class="py-24 text-center space-y-3 bg-slate-900/60 border border-slate-800 rounded-2xl"><i data-lucide="loader" class="w-8 h-8 text-poke-yellow animate-spin mx-auto"></i><h3 class="text-sm font-semibold text-white">Loading Master Pokédex...</h3><p class="text-xs text-slate-400">Reading Pokédex rows from MASTERDEX...</p></div>`;
+    return;
+  }
+
+  if (appData.masterdexFailed && !appData.masterdex.length) {
+    container.innerHTML = `<div class="py-20 text-center space-y-3 bg-slate-900/60 border border-slate-800 rounded-2xl"><i data-lucide="alert-circle" class="w-8 h-8 text-red-400 mx-auto"></i><h3 class="text-sm font-semibold text-white">Couldn't load "${esc(CONFIG.masterdexTabName)}"</h3><p class="text-xs text-slate-400">Ensure a tab named "${esc(CONFIG.masterdexTabName)}" exists in your Google Sheet.</p><div class="flex justify-center gap-2"><button data-action="retry-masterdex" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium">Retry</button><button data-action="library" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium">Back to Library</button></div></div>`;
+    return;
+  }
+
+  const all = resolveMasterDexEntries(appData.masterdex);
+  const totalCount = all.length;
+  const ownedCount = all.filter(e => e.resolvedOwned).length;
+  const missingCount = Math.max(0, totalCount - ownedCount);
+  const autoCount = all.filter(e => e.isAuto).length;
+  const manualCount = all.filter(e => !e.isAuto && (e.resolvedSetCode && e.resolvedSetNumber)).length;
+  const pct = totalCount ? Math.min(100, Math.round((ownedCount / totalCount) * 100)) : 0;
+  const complete = totalCount > 0 && ownedCount >= totalCount;
+
+  const availableGens = DEX_GENERATIONS.filter(([val, , min, max]) =>
+    val === 'all' || all.some(e => e.dexNum !== null && e.dexNum >= min && e.dexNum <= max)
+  );
+  if (!availableGens.some(g => g[0] === appData.masterdexGen)) appData.masterdexGen = 'all';
+
+  const q = appData.searchQuery.toLowerCase().trim();
+  const f = appData.masterdexFilter;
+  const genDef = availableGens.find(g => g[0] === appData.masterdexGen) || availableGens[0];
+
+  const filtered = all.filter(e => {
+    if (f === 'own' && !e.resolvedOwned) return false;
+    if (f === 'need' && e.resolvedOwned) return false;
+    if (f === 'auto' && !e.isAuto) return false;
+    if (f === 'manual' && (e.isAuto || !e.resolvedSetCode)) return false;
+    if (genDef[0] !== 'all' && e.dexNum !== null && (e.dexNum < genDef[2] || e.dexNum > genDef[3])) return false;
+    if (q) {
+      const setName = e.resolvedSetObj ? e.resolvedSetObj.name.toLowerCase() : '';
+      const resolvedHaystack = `${e._q} ${e.resolvedSetCode} ${e.resolvedSetNumber} ${e.resolvedCardName} ${setName}`.toLowerCase();
+      if (!resolvedHaystack.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const tab = (k, label, n, color) => `<button data-action="masterdex-filter" data-filter="${k}" class="px-2.5 py-1 rounded-lg font-medium transition ${f === k ? `${color} bg-slate-800` : 'text-slate-400 hover:text-white'}">${label} (${n})</button>`;
+  const filterPills = `<div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs overflow-x-auto max-w-full">
+    ${tab('all', 'All', totalCount, 'text-white')}
+    ${tab('own', 'Owned', ownedCount, 'text-emerald-400')}
+    ${tab('need', 'Missing', missingCount, 'text-amber-400')}
+    ${autoCount > 0 ? tab('auto', 'Auto-Filled', autoCount, 'text-sky-300') : ''}
+    ${manualCount > 0 ? tab('manual', 'Chosen', manualCount, 'text-poke-yellow') : ''}
+  </div>`;
+
+  const vm = (mode, icon, label) => `<button data-action="masterdex-view" data-mode="${mode}" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium transition ${appData.masterdexView === mode ? 'text-poke-yellow bg-slate-800' : 'text-slate-400 hover:text-white'}"><i data-lucide="${icon}" class="w-4 h-4"></i><span class="text-xs">${label}</span></button>`;
+  const viewToggle = `<div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs flex-shrink-0">${vm('grid', 'layout-grid', 'Grid')}${vm('table', 'list', 'List')}</div>`;
+
+  const genSelect = availableGens.length > 1
+    ? `<select data-action="masterdex-gen" aria-label="Filter by generation" class="control-select rounded-xl bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100">
+        ${availableGens.map(([val, label]) => `<option value="${val}" ${appData.masterdexGen === val ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>`
+    : '';
+
+  const syncStatusNote = preloading
+    ? ' · scanning owned sets in background...'
+    : `${autoCount.toLocaleString()} auto-filled · ${manualCount.toLocaleString()} chosen · showing ${filtered.length.toLocaleString()}`;
+
+  const headerCard = `<div class="mb-4 p-3.5 sm:p-4 rounded-2xl bg-slate-900/90 border border-slate-800 shadow-lg space-y-3">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-poke-yellow/15 border border-poke-yellow/35 flex items-center justify-center text-poke-yellow flex-shrink-0">
+          <i data-lucide="book-marked" class="w-5 h-5 text-poke-yellow"></i>
+        </div>
+        <div class="min-w-0">
+          <h2 class="font-display font-bold text-base sm:text-lg text-white leading-tight flex items-center gap-2 flex-wrap">
+            <span>Master Pokédex</span>
+            <span class="text-xs font-mono font-semibold px-2 py-0.5 rounded-full bg-poke-yellow/15 text-poke-yellow border border-poke-yellow/30">${ownedCount.toLocaleString()} / ${totalCount.toLocaleString()}</span>
+          </h2>
+          <p class="text-[11px] sm:text-xs text-slate-400 mt-0.5">${syncStatusNote}</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2.5 sm:min-w-[200px]">
+        <div class="flex-1 bg-slate-800 h-2 rounded-full overflow-hidden"><div class="${complete ? 'bg-emerald-400' : 'bg-gradient-to-r from-poke-red via-poke-yellow to-emerald-400'} h-full rounded-full transition-all duration-500" style="width:${pct}%"></div></div>
+        <span class="text-xs sm:text-sm font-bold ${complete ? 'text-emerald-400' : 'text-poke-yellow'} flex-shrink-0">${pct}%</span>
+      </div>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+      <div id="collectionSearchSlot" class="flex flex-1 min-w-[180px] max-w-sm items-center"></div>
+      ${filterPills}
+      <div class="flex items-center gap-2 flex-wrap ml-auto">
+        ${genSelect}
+        ${viewToggle}
+      </div>
+    </div>
+  </div>`;
+
+  if (!filtered.length) {
+    container.innerHTML = headerCard + `<div class="py-14 text-center text-sm text-slate-400 bg-slate-900/60 border border-slate-800 rounded-2xl">No Pokédex entries match these filters.</div>`;
+    return;
+  }
+
+  const bodyHtml = appData.masterdexView === 'table'
+    ? renderMasterDexTable(filtered)
+    : renderMasterDexGrid(filtered);
+
+  container.innerHTML = headerCard + bodyHtml;
+}
+
+function renderMasterDexGrid(entries) {
+  return `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">${entries.map(e => {
+    const dexCode = padDex(e.dexDisplay);
+    const setCode = e.resolvedSetCode;
+    const setNumber = e.resolvedSetNumber;
+    const setObj = e.resolvedSetObj;
+    const owned = e.resolvedOwned;
+    const hasCard = !!(setCode && setNumber) || !!e.imageUrl;
+    const setLabel = setObj ? setObj.name : (setCode || '');
+    const cardObj = { number: setNumber, name: e.resolvedCardName || e.name, imageUrl: e.imageUrl };
+    const inspectAttr = hasCard
+      ? `data-action="inspect-masterdex" data-dex="${esc(e.dexDisplay)}" role="button" tabindex="0"`
+      : '';
+
+    const frameClass = owned
+      ? 'border-emerald-500/45 bg-slate-900/90 hover:border-poke-yellow/80 hover:shadow-xl hover:shadow-poke-yellow/10 hover:-translate-y-0.5'
+      : 'border-slate-800/90 bg-slate-950/60 hover:border-slate-700';
+
+    const artHtml = hasCard
+      ? `<img ${imgSrcAttrs(getCardImageSources(setObj, cardObj, CONFIG.tileSize))} alt="${esc(e.name)}" loading="lazy" decoding="async" class="w-full h-full object-contain p-1 ${owned ? '' : 'opacity-35 grayscale contrast-125 group-hover/dex:opacity-80 transition-opacity duration-200'}">`
+      : `<div class="w-full h-full flex flex-col items-center justify-center p-3 text-center text-slate-600">
+          <img src="${PLACEHOLDER}" alt="" class="w-16 h-22 object-contain opacity-30 mb-1">
+          <span class="text-[10px] font-medium text-slate-500">${preloading ? 'Scanning sets…' : 'Not in vault'}</span>
+        </div>`;
+
+    return `<div ${inspectAttr} class="group/dex flex flex-col rounded-2xl border ${frameClass} overflow-hidden transition-all duration-200">
+      <div class="relative w-full aspect-[2.5/3.5] bg-slate-950 overflow-hidden">
+        ${artHtml}
+        <div class="absolute top-2 left-2 z-10 pointer-events-none flex items-center gap-1">
+          <span class="font-mono text-[10px] sm:text-xs font-bold px-1.5 py-0.5 rounded-md bg-slate-950/90 border border-slate-700/80 ${owned ? 'text-poke-yellow' : 'text-slate-400'}">#${esc(dexCode)}</span>
+          ${e.isAuto ? `<span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-300 border border-sky-500/40 backdrop-blur-sm" title="Auto-matched from your owned sets">Auto</span>` : ''}
+        </div>
+        <div class="absolute top-2 right-2 z-10 pointer-events-none">
+          ${owned
+            ? `<span class="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 backdrop-blur-sm"><i data-lucide="check" class="w-3 h-3"></i></span>`
+            : `<span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-slate-950/85 text-amber-400/80 border border-amber-500/25">Need</span>`}
+        </div>
+      </div>
+      <div class="p-2.5 bg-slate-900/95 border-t border-slate-800/80 flex flex-col gap-1 min-w-0">
+        <div class="flex items-center justify-between gap-1.5 min-w-0">
+          <span class="font-display font-bold text-xs sm:text-sm text-white truncate group-hover/dex:text-poke-yellow transition" title="${esc(e.name)}">${esc(e.name)}</span>
+        </div>
+        <div class="flex items-center justify-between gap-1 text-[11px] text-slate-400 min-w-0">
+          ${setCode
+            ? `<span class="font-medium text-slate-300 truncate" title="${esc(setLabel)}${setNumber ? ' #' + esc(setNumber) : ''}">${esc(setLabel)}${setNumber ? ` · #${esc(pad(setNumber))}` : ''}</span>`
+            : `<span class="text-slate-500 italic text-[10px]">${preloading ? 'Scanning…' : 'Unassigned'}</span>`}
+          ${noteBadge(e, 'tag', 'px-1.5 py-0.5 text-[9px] flex-shrink-0', 'max-w-[70px] truncate')}
+        </div>
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderMasterDexTable(entries) {
+  const mobile = entries.map(e => {
+    const dexCode = padDex(e.dexDisplay);
+    const setCode = e.resolvedSetCode;
+    const setNumber = e.resolvedSetNumber;
+    const setObj = e.resolvedSetObj;
+    const owned = e.resolvedOwned;
+    const hasCard = !!(setCode && setNumber) || !!e.imageUrl;
+    const setLabel = setObj ? setObj.name : (setCode || '');
+    const cardObj = { number: setNumber, name: e.resolvedCardName || e.name, imageUrl: e.imageUrl };
+    const inspectAttr = hasCard ? `data-action="inspect-masterdex" data-dex="${esc(e.dexDisplay)}" role="button" tabindex="0"` : '';
+    const statusObj = { status: owned ? 'own' : 'need' };
+
+    return `<div class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800/90 flex items-center justify-between gap-3 shadow-sm">
+      <div class="flex items-center gap-2.5 min-w-0 flex-1">
+        <div ${inspectAttr} class="w-10 h-14 rounded-lg bg-slate-950 border border-slate-800 flex-shrink-0 overflow-hidden ${hasCard ? 'cursor-pointer hover:border-poke-yellow transition' : ''}">
+          ${hasCard ? imgTag(setObj, cardObj, 'w-full h-full object-cover') : `<img src="${PLACEHOLDER}" alt="" class="w-full h-full object-contain opacity-30 p-1">`}
+        </div>
+        <div class="min-w-0 flex-1">
+          <div class="flex items-baseline gap-1.5 truncate">
+            <span class="font-mono text-xs font-bold text-poke-yellow">#${esc(dexCode)}</span>
+            <h4 ${inspectAttr} class="font-display font-semibold text-sm text-white truncate ${hasCard ? 'cursor-pointer hover:text-poke-yellow transition' : ''}">${esc(e.name)}</h4>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] text-slate-400">
+            ${setCode ? `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 font-medium truncate max-w-[200px]" title="${esc(setLabel)}${setNumber ? ' #' + esc(setNumber) : ''}">${esc(setLabel)}${setNumber ? ` #${esc(pad(setNumber))}` : ''}</span>` : `<span class="text-slate-500 italic">${preloading ? 'Scanning…' : 'Not in vault'}</span>`}
+            ${e.isAuto ? `<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold uppercase text-[9px]">Auto</span>` : ''}
+            ${noteBadge(e, 'tag', 'px-1.5 py-0.5', 'max-w-[90px] truncate')}
+          </div>
+        </div>
+      </div>
+      <div class="flex-shrink-0">${statusBadge(statusObj, 'text-[11px] px-2 py-0.5')}</div>
+    </div>`;
+  }).join('');
+
+  const rows = entries.map(e => {
+    const dexCode = padDex(e.dexDisplay);
+    const setCode = e.resolvedSetCode;
+    const setNumber = e.resolvedSetNumber;
+    const setObj = e.resolvedSetObj;
+    const owned = e.resolvedOwned;
+    const hasCard = !!(setCode && setNumber) || !!e.imageUrl;
+    const setLabel = setObj ? setObj.name : (setCode || '');
+    const cardObj = { number: setNumber, name: e.resolvedCardName || e.name, imageUrl: e.imageUrl };
+    const inspectAttr = hasCard ? `data-action="inspect-masterdex" data-dex="${esc(e.dexDisplay)}" role="button" tabindex="0"` : '';
+    const statusObj = { status: owned ? 'own' : 'need' };
+
+    return `<tr class="hover:bg-slate-800/50 transition">
+      <td class="py-2.5 px-4 font-mono font-bold text-poke-yellow">#${esc(dexCode)}</td>
+      <td class="py-2 px-4 text-center">
+        <div ${inspectAttr} class="w-7 h-9 rounded bg-slate-800 border border-slate-700/80 mx-auto overflow-hidden ${hasCard ? 'cursor-pointer hover:border-poke-yellow transition' : ''}">
+          ${hasCard ? imgTag(setObj, cardObj, 'w-full h-full object-cover') : `<img src="${PLACEHOLDER}" alt="" class="w-full h-full object-contain opacity-30 p-0.5">`}
+        </div>
+      </td>
+      <td class="py-2.5 px-4 font-medium text-white">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span ${inspectAttr} class="${hasCard ? 'cursor-pointer hover:text-poke-yellow transition' : ''}">${esc(e.name)}</span>
+          ${e.isAuto ? `<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold uppercase text-[9px]">Auto</span>` : ''}
+          ${noteBadge(e, 'tag', 'px-1.5 py-0.5 text-[10px]', 'max-w-[200px] truncate')}
+        </div>
+      </td>
+      <td class="py-2.5 px-4 text-slate-200 font-medium">
+        ${setCode ? esc(setLabel) : `<span class="text-slate-600">${preloading ? 'Scanning…' : '—'}</span>`}
+      </td>
+      <td class="py-2.5 px-4 font-mono text-slate-300">${setNumber ? `#${esc(pad(setNumber))}` : '<span class="text-slate-600">—</span>'}</td>
+      <td class="py-2.5 px-4 text-center">${statusBadge(statusObj)}</td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="md:hidden space-y-2">${mobile}</div>
+    <div class="hidden md:block overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/60"><table class="w-full text-xs text-left">
+      <thead class="bg-slate-950 text-slate-400 font-semibold border-b border-slate-800 uppercase tracking-wider text-[10px]"><tr>
+        <th class="py-3 px-4 w-20">Dex #</th><th class="py-3 px-4 w-12 text-center">Art</th><th class="py-3 px-4">Pokémon</th><th class="py-3 px-4">Set</th><th class="py-3 px-4 w-20">Card #</th><th class="py-3 px-4 text-center">Status</th>
+      </tr></thead>
+      <tbody class="divide-y divide-slate-800/60">${rows}</tbody>
+    </table></div>`;
 }
 
 function renderLibraryShelf(container) {
@@ -1964,37 +2390,46 @@ function renderLibraryShelf(container) {
   const divider = `<hr class="border-t border-slate-800/80 my-8">`;
   const section = (list, header) => list.length ? header + `<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">${list.map(renderSetCard).join('')}</div>` : '';
 
-  const isPromoSet = s => {
-    const l = (s.lang || '').toUpperCase();
-    const c = (s.code || '').toUpperCase();
-    const n = (s.name || '').toLowerCase();
-    return l.includes('PROMO') || /^(MCD|PR|PROMO|SVP|SWSHP|SMP|XYP|BWP)/.test(c) || /mcdonald|promo|match battle|trick or trade|premium file/.test(n);
-  };
-
-  const promos = sets.filter(isPromoSet);
-  const mainSets = sets.filter(s => !isPromoSet(s));
   const sectionsHtml = [];
 
-  const en = mainSets.filter(s => (s.lang || 'EN').toUpperCase() === 'EN');
-  if (en.length) {
-    sectionsHtml.push(section(en, `<div class="mb-3 flex items-center justify-between"><div class="flex items-center gap-2"><i data-lucide="library" class="w-5 h-5 text-poke-yellow"></i><h2 class="font-display font-bold text-lg text-white">English Expansions</h2><span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">${en.length} Sets</span></div></div>`));
-  }
+  const languageOrder = ['EN', 'JP', 'FR', 'IT', 'PROMO'];
 
-  const jp = mainSets.filter(s => (s.lang || '').toUpperCase() === 'JP');
-  if (jp.length) {
-    sectionsHtml.push(section(jp, `<div class="mb-3 flex items-center gap-2.5"><span class="px-2 py-0.5 rounded-lg bg-red-600/20 text-red-300 border border-red-500/30 text-xs font-bold">🇯🇵 JP</span><h2 class="font-display font-bold text-lg text-white">Japanese Expansions</h2><span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">${jp.length} Sets</span></div>`));
-  }
+  const languages = [...new Set(
+    sets.map(s => (s.lang || 'EN').trim().toUpperCase())
+  )].sort((a, b) => {
+    const aIndex = languageOrder.indexOf(a);
+    const bIndex = languageOrder.indexOf(b);
 
-  [...new Set(mainSets.filter(s => !['EN', 'JP'].includes((s.lang || 'EN').toUpperCase())).map(s => s.lang.toUpperCase()))].forEach(lang => {
-    const list = mainSets.filter(s => (s.lang || '').toUpperCase() === lang);
-    if (list.length) {
-      sectionsHtml.push(section(list, `<div class="mb-3 flex items-center gap-2.5"><span class="px-2 py-0.5 rounded-lg bg-blue-600/20 text-blue-300 border border-blue-500/30 text-xs font-bold">${lang}</span><h2 class="font-display font-bold text-lg text-white">${lang} Expansions</h2><span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">${list.length} Sets</span></div>`));
-    }
+    if (aIndex === -1 && bIndex === -1) return a.localeCompare(b);
+    if (aIndex === -1) return 1;
+    if (bIndex === -1) return -1;
+
+    return aIndex - bIndex;
   });
 
-  if (promos.length) {
-    sectionsHtml.push(section(promos, `<div class="mb-3 flex items-center gap-2.5"><span class="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-bold">★ SPECIAL</span><h2 class="font-display font-bold text-lg text-white">Promos & Special Releases</h2><span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">${promos.length} Sets</span></div>`));
-  }
+  languages.forEach(lang => {
+    const list = sets.filter(
+      s => (s.lang || 'EN').trim().toUpperCase() === lang
+    );
+
+    if (!list.length) return;
+
+    let heading = `${lang} Expansions`;
+
+    if (lang === 'EN') heading = 'English Expansions';
+    if (lang === 'JP') heading = 'Japanese Expansions';
+    if (lang === 'PROMO') heading = 'Promos & Special Releases';
+
+    const header = `
+      <div class="mb-3 flex items-center gap-2.5">
+        <span class="px-2 py-0.5 rounded-lg bg-blue-600/20 text-blue-300 border border-blue-500/30 text-xs font-bold">${esc(lang)}</span>
+        <h2 class="font-display font-bold text-lg text-white">${esc(heading)}</h2>
+        <span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">${list.length} Sets</span>
+      </div>
+    `;
+
+    sectionsHtml.push(section(list, header));
+  });
 
   html += sectionsHtml.join(divider);
   container.innerHTML = html;
@@ -2261,7 +2696,53 @@ function resolveSet(name) {
     const hit = sets.find(x => cleanKey(x.name) === key) || sets.find(x => cleanKey(x.code) === key || cleanKey(x.tab) === key);
     if (hit) return hit;
   }
-  return sets.find(x => x.id === appData.activeSetId) || {};
+  return sets.find(x => x.id === appData.activeSetId) || resolveMasterDexSet(name) || {};
+}
+
+function showMasterDexInspector(dexDisplay) {
+  const resolvedList = resolveMasterDexEntries(appData.masterdex);
+  const entry = resolvedList.find(e => String(e.dexDisplay) === String(dexDisplay));
+  if (!entry) return;
+  const setObj = entry.resolvedSetObj || {};
+  const cardObj = { number: entry.resolvedSetNumber, name: entry.resolvedCardName || entry.name, imageUrl: entry.imageUrl };
+  const chain = [...new Set(getCardImageSources(setObj, cardObj, 'large'))];
+  const box = $('globalCardInspector'), bd = $('cardInspectorBackdrop'), img = $('inspectorCardImg'), loading = $('inspectorLoading');
+  lastFocus = document.activeElement;
+  const cardLabel = entry.resolvedCardName && entry.resolvedCardName !== entry.name ? `${entry.resolvedCardName} · ` : '';
+  $('inspectorCardName').textContent = `${cardLabel}${entry.name} (Dex #${padDex(entry.dexDisplay)})`;
+  $('inspectorCardNum').textContent = entry.resolvedSetNumber ? `#${pad(entry.resolvedSetNumber)}` : '';
+  const setTitle = setObj.name || entry.resolvedSetCode || 'No set selected';
+  $('inspectorSetName').textContent = setTitle;
+  const d = formatReleaseDate(setObj.releaseDate) || setObj.year || '';
+  $('inspectorReleaseDate').textContent = d ? `Rel: ${d}` : '';
+  const detailBits = [
+    entry.resolvedOwned ? 'Owned' : 'Missing',
+    entry.isAuto ? 'Auto-filled from set' : '',
+    entry.notes
+  ].filter(Boolean);
+  $('inspectorCardDetails').innerHTML = detailBits.map((v, i) => `<span class="px-2 py-1 rounded-md text-[10px] border ${i === 0 && v === 'Missing' ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' : i === 0 ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : 'bg-slate-800 text-slate-300 border-slate-700'}">${esc(v)}</span>`).join('');
+  const tiltCard = $('inspectorCard');
+  tiltCard.classList.remove('is-foil');
+  tiltCard.dispatchEvent(new Event('tilt-reset'));
+  $('inspectorHint').textContent = matchMedia('(hover: none)').matches ? 'Drag the card to tilt it · tap outside to close' : 'Move your mouse over the card · click outside or press Esc to close';
+  loading.style.display = 'flex';
+  loading.innerHTML = `<i data-lucide="loader" class="w-4 h-4 animate-spin text-poke-yellow"></i> Loading Art...`;
+  let i = 0;
+  img.onload = () => { loading.style.display = 'none'; };
+  img.onerror = () => {
+    if (++i < chain.length) {
+      img.src = chain[i];
+    } else {
+      img.onerror = null;
+      img.src = PLACEHOLDER;
+      loading.innerHTML = `<span class="text-xs text-slate-500 text-center px-3">Artwork unavailable${chain[0] ? `<br><a href="${esc(chain[0])}" target="_blank" rel="noopener noreferrer" class="text-poke-yellow underline pointer-events-auto">Open first URL tried</a>` : ''}</span>`;
+    }
+  };
+  if (chain.length) img.src = chain[0]; else img.onerror();
+  bd.classList.remove('hidden'); requestAnimationFrame(() => bd.classList.add('opacity-100'));
+  box.classList.remove('hidden');
+  requestAnimationFrame(() => { box.classList.remove('opacity-0', 'scale-95'); box.classList.add('opacity-100', 'scale-100'); });
+  icons();
 }
 
 /* 3D tilt + glare. The card leans toward the pointer; releasing (or leaving) eases it back flat. */
@@ -2305,16 +2786,16 @@ function initInspectorTilt(card, opts = {}) {
 initInspectorTilt($('inspectorCard'));
 
 let lastFocus = null;
-function showCardInspector(setName, num, name, overrideSet = null, overrideCard = null) {
-  const set = overrideSet || resolveSet(setName);
-  const detailCard0 = overrideCard || (set.cards || []).find(c => cardKey(c.number) === cardKey(num) && c.name === name) || (set.cards || []).find(c => cardKey(c.number) === cardKey(num)) || { number: num, name };
+function showCardInspector(setName, num, name) {
+  const set = resolveSet(setName);
+  const detailCard0 = (set.cards || []).find(c => cardKey(c.number) === cardKey(num) && c.name === name) || (set.cards || []).find(c => cardKey(c.number) === cardKey(num)) || { number: num, name };
   const chain = [...new Set(getCardImageSources(set, detailCard0, 'large'))];
   const box = $('globalCardInspector'), bd = $('cardInspectorBackdrop'), img = $('inspectorCardImg'), loading = $('inspectorLoading');
   lastFocus = document.activeElement;
   $('inspectorCardName').textContent = name; $('inspectorCardNum').textContent = `#${pad(num)}`; $('inspectorSetName').textContent = setName;
   const d = formatReleaseDate(set.releaseDate) || set.year || '';
   $('inspectorReleaseDate').textContent = d ? `Rel: ${d}` : '';
-  const detailCard = overrideCard || (set.cards || []).find(c => cardKey(c.number) === cardKey(num) && c.name === name) || (set.cards || []).find(c => cardKey(c.number) === cardKey(num)) || {};
+  const detailCard = (set.cards || []).find(c => cardKey(c.number) === cardKey(num) && c.name === name) || (set.cards || []).find(c => cardKey(c.number) === cardKey(num)) || {};
   const detailBits = [detailCard.type, detailCard.rarity, detailCard.status === 'need' ? 'Missing' : (detailCard.isRev ? 'Reverse Holo' : (detailCard.status ? 'Owned' : '')), Number(detailCard.duplicates) > 0 ? 'Dupe' : '', detailCard.notes].filter(Boolean);
   $('inspectorCardDetails').innerHTML = detailBits.map((v,i) => `<span class="px-2 py-1 rounded-md text-[10px] border ${i===2 && v==='Missing'?'bg-amber-500/10 text-amber-300 border-amber-500/30':'bg-slate-800 text-slate-300 border-slate-700'}">${esc(v)}</span>`).join('');
   const tiltCard = $('inspectorCard');
@@ -2549,24 +3030,6 @@ async function openSet(set, initialMode = 'table') {
 }
 
 const ACTIONS = {
-  'open-masterdex'() {
-    hideCardInspector();
-    appData.activeSetId = null; appData.libraryPage = 'sets'; appData.libraryFilter = 'masterdex';
-    appData.masterdexSearch = ''; appData.masterdexFilter = 'all';
-    history.pushState(null, '', '#master-pokedex');
-    window.scrollTo({ top: 0, behavior: 'auto' });
-    renderApp(); ensureMasterdexLoaded();
-  },
-  'reload-masterdex'() {
-    appData.masterdexLoaded = false; appData.masterdexRows = []; appData.masterdexError = '';
-    ensureMasterdexLoaded();
-  },
-  'inspect-masterdex'(el, e) {
-    e.stopPropagation();
-    const row = appData.masterdexRows[Number(el.dataset.index)];
-    if (row) showCardInspector(row.setCode, row.setNumber, row.name, row.setMeta, row.card);
-  },
-  'masterdex-filter'(el) { appData.masterdexFilter = el.value; renderMasterdexView(); icons(); },
   library() { 
     const returningFromSet = appData.activeSetId; 
     hideCardInspector(); 
@@ -2581,6 +3044,41 @@ const ACTIONS = {
     renderApp(); 
     scrollLibraryToSet(returningFromSet || returnToSetId); 
     returnToSetId = null; 
+  },
+  'open-masterdex'() {
+    hideCardInspector();
+    appData.activeSetId = null;
+    appData.libraryPage = 'sets';
+    appData.libraryFilter = 'masterdex';
+    if (window.location.hash.toLowerCase() !== '#masterdex') {
+      history.pushState(null, '', '#masterdex');
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    renderApp();
+    ensureMasterDex();
+  },
+  'retry-masterdex'() {
+    appData.masterdexFailed = false;
+    loadMasterDex({ force: true });
+  },
+  'masterdex-filter'(el) {
+    appData.masterdexFilter = el.dataset.filter || 'all';
+    renderMainContent();
+    icons();
+  },
+  'masterdex-gen'(el) {
+    appData.masterdexGen = el.value || 'all';
+    renderMainContent();
+    icons();
+  },
+  'masterdex-view'(el) {
+    appData.masterdexView = el.dataset.mode === 'table' ? 'table' : 'grid';
+    renderMainContent();
+    icons();
+  },
+  'inspect-masterdex'(el, e) {
+    e.stopPropagation();
+    showMasterDexInspector(el.dataset.dex);
   },
   'quick-wanted'() {
     appData.activeSetId = null;
@@ -2763,15 +3261,6 @@ function handleSearch(val) {
   clearTimeout(searchTimer); searchTimer = setTimeout(() => { syncSetHash(); renderApp(); }, 150);
 }
 $('searchInput').addEventListener('input', e => handleSearch(e.target.value));
-$('setsContainer').addEventListener('input', e => {
-  if (e.target && e.target.id === 'masterdexSearch') {
-    appData.masterdexSearch = e.target.value;
-    const pos = e.target.selectionStart;
-    renderMasterdexView(); icons();
-    const next = $('masterdexSearch');
-    if (next) { next.focus({ preventScroll: true }); if (pos != null) next.setSelectionRange(pos, pos); }
-  }
-});
 window.addEventListener('scroll', () => { const b=$('backToTopBtn'); if(b) { b.classList.toggle('hidden', window.scrollY < 500); b.classList.toggle('flex', window.scrollY >= 500); } }, {passive:true});
 
 async function saveAndSync() {
@@ -2791,16 +3280,20 @@ function checkUrlHash() {
   }
 
   const cleanHash = rawHash.toLowerCase();
-  if (cleanHash === 'master-pokedex' || cleanHash === 'masterdex') {
-    appData.activeSetId = null; appData.libraryPage = 'sets'; appData.libraryFilter = 'masterdex';
-    renderApp(); ensureMasterdexLoaded(); return;
-  }
   if (PRICING.enabled && (cleanHash === 'value' || cleanHash === 'worth')) {
     appData.activeSetId = null;
     appData.libraryPage = 'sets';
     appData.libraryFilter = 'value';
     renderApp();
     ensureWorth();
+    return;
+  }
+  if (cleanHash === 'masterdex' || cleanHash === 'pokedex' || cleanHash === 'masterpokedex') {
+    appData.activeSetId = null;
+    appData.libraryPage = 'sets';
+    appData.libraryFilter = 'masterdex';
+    renderApp();
+    ensureMasterDex();
     return;
   }
   if (cleanHash === 'hunt' || cleanHash === 'wanted') {
@@ -2895,7 +3388,10 @@ window.addEventListener('DOMContentLoaded', () => {
   try {
     const p = JSON.parse(store.get(CONFIG.storageKey) || 'null');
     if (p && p.sheetId) {
-      appData.cfg = { ...appData.cfg, sheetId: p.sheetId, autoSync: p.autoSync !== false, lastSynced: p.lastSynced || null, totalWanted: p.totalWanted ?? null };
+      appData.cfg = { ...appData.cfg, sheetId: p.sheetId, autoSync: p.autoSync !== false, lastSynced: p.lastSynced || null, totalOwned: p.totalOwned ?? null, totalWanted: p.totalWanted ?? null };
+      if (p.totalOwned !== undefined && p.totalOwned !== null) {
+        appData.totalOwned = p.totalOwned;
+      }
       if (p.totalWanted !== undefined && p.totalWanted !== null) {
         appData.totalWanted = p.totalWanted;
       }
@@ -2918,6 +3414,21 @@ window.addEventListener('DOMContentLoaded', () => {
         set.isLoaded = set.cards.length > 0; set.stale = set.isLoaded; set.enriched = false;
       });
       appData.sets = s; cached = true;
+    }
+  } catch (e) {}
+
+  try {
+    const md = JSON.parse(store.get(CONFIG.masterdexCacheKey) || 'null');
+    if (Array.isArray(md) && md.length) {
+      md.forEach(e => {
+        const norm = normalizeSpeciesName(e.name);
+        e.exactKey = e.exactKey || norm.exact;
+        e.speciesKey = e.speciesKey || norm.species;
+        if (e.ownedExplicit === undefined) e.ownedExplicit = e.owned ? true : null;
+        e._q = `${e.dexDisplay} ${padDex(e.dexDisplay)} ${e.name} ${e.setCode} ${e.setNumber} ${e.notes || ''}`.toLowerCase();
+      });
+      appData.masterdex = md;
+      appData.masterdexLoaded = true;
     }
   } catch (e) {}
 

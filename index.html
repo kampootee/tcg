@@ -1300,6 +1300,7 @@ async function syncLiveSheet({ background = false } = {}) {
       const id = (isJp ? 'jp_' : 'en_') + cleanKey(m.code);
       const old = prev.get(id);
       const hasCards = !!(old && old.cards && old.cards.length) && m.manifestOwned > 0;
+      const ownedChanged = !!(old && Number(old.manifestOwned) !== Number(m.manifestOwned));
       return {
         id, code: m.code, tab: m.tab, name: m.name, lang: m.lang, isJapanese: isJp, tabIndex: idx,
         releaseDate: m.releaseDate || (old && old.releaseDate) || null,
@@ -1308,7 +1309,7 @@ async function syncLiveSheet({ background = false } = {}) {
         manifestOwned: m.manifestOwned, manifestTotal: m.manifestTotal, manifestPct: m.manifestPct,
         manifestBase: m.manifestBase,
         cards: hasCards ? old.cards : [],
-        isLoaded: hasCards, stale: false,
+        isLoaded: hasCards, stale: hasCards && ownedChanged,
         dexId: old?.dexId, ptcg: old?.ptcg, logo: old?.logo, images: old?.images, enriched: !!(old && old.enriched)
       };
     });
@@ -1393,11 +1394,11 @@ function normalizeSpeciesName(raw) {
     .trim();
   const exact = s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-  // Strip common TCG card prefixes/suffixes so variant cards (e.g. "Articuno ex", "Dark Dragonite") can auto-match base species
+  // Strip common TCG card prefixes/suffixes so variant cards (e.g. "Meowscarada ex", "Dark Dragonite") auto-match base species
   let base = s
     .replace(/\([^)]*\)/g, ' ')
     .replace(/[δ☆*]/g, ' ')
-    .replace(/(ex|gx|v|vmax|vstar|prime|legend|break|lv\.?\s*x)/gi, ' ')
+    .replace(/(?:^|[\s-]+)(ex|gx|v|vmax|vstar|prime|legend|break|lv\.?\s*x)\b/gi, ' ')
     .replace(/^(dark|light|shining|radiant|mega|m|team\s+rocket's|rocket's|brock's|misty's|lt\.?\s*surge's|erika's|koga's|sabrina's|blaine's|giovanni's|team\s+magma's|team\s+aqua's|holon's)\s+/i, '')
     .trim();
   const species = base.toLowerCase().replace(/[^a-z0-9]/g, '') || exact;
@@ -3422,8 +3423,8 @@ window.addEventListener('DOMContentLoaded', () => {
     if (Array.isArray(md) && md.length) {
       md.forEach(e => {
         const norm = normalizeSpeciesName(e.name);
-        e.exactKey = e.exactKey || norm.exact;
-        e.speciesKey = e.speciesKey || norm.species;
+        e.exactKey = norm.exact;
+        e.speciesKey = norm.species;
         if (e.ownedExplicit === undefined) e.ownedExplicit = e.owned ? true : null;
         e._q = `${e.dexDisplay} ${padDex(e.dexDisplay)} ${e.name} ${e.setCode} ${e.setNumber} ${e.notes || ''}`.toLowerCase();
       });
